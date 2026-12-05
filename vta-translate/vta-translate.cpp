@@ -7,12 +7,15 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/Support/LogicalResult.h"
-#include "mlir/Tools/mlir-translate/Translation.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
+#include "mlir/Tools/mlir-translate/Translation.h"
+
 
 // Standard C++
 #include <vector>
 #include <cstring>
+
 
 // Generated from VTAOps.td
 #include "VTA/VTADialect.h"
@@ -24,7 +27,11 @@
 #include "mlir/Pass/PassManager.h"
 
 // Arith dialect integration
+//Passes from arith
+#include "mlir/Transforms/Passes.h"
 #include "mlir/Dialect/Arithmetic/IR/Arithmetic.h"
+
+
 
 using namespace mlir;
 
@@ -40,6 +47,18 @@ static int64_t getFieldValue(Value operand, llvm::Optional<T> attributeValue) {
                    : static_cast<int64_t>(attributeValue.value_or(0));
 }
 
+
+    //for the prinitng of the ir after passes
+    static llvm::cl::opt<std::string> dumpMlirPath(
+    "vta-dump-mlir",
+    llvm::cl::desc("Write the module after all passes, before binary emission, "
+                   "to this file ('-' for stderr)"),
+    llvm::cl::value_desc("filename"), llvm::cl::init(""));
+
+
+
+
+
 //Entry point called by mlir-translate with --vta-binary.
 static LogicalResult translateVTAtoBit(Operation *op, llvm::raw_ostream &output) {
     auto module = dyn_cast<ModuleOp>(op);
@@ -51,15 +70,37 @@ static LogicalResult translateVTAtoBit(Operation *op, llvm::raw_ostream &output)
     mlir::PassManager pm(module.getContext());
 
     //pm.addPass(vta::createTransformGeneralStructurePass());;
-
-    pm.addPass(vta::createTransformUcodeToLoadOpPass());
+    pm.addPass(mlir::createCanonicalizerPass());
+    
     pm.addPass(vta::createCheckStructurePass());
+    pm.addPass(vta::createTransformUcodeToLoadOpPass());
     //pm.addPass(vta::createCheckUcodePass());
-    //pm.addPass(vta::createTransformInsertDummyFinishLoadPass());
-
     pm.addPass(vta::createCheckDependancyPass());
     if (mlir::failed(pm.run(module)))
         return failure();
+
+
+
+//for the prinitng of the ir after passes
+if (!dumpMlirPath.empty()) {
+        if (dumpMlirPath == "-") {
+            module.print(llvm::errs());
+            llvm::errs() << "\n";
+        } else {
+            std::error_code ec;
+            llvm::raw_fd_ostream os(dumpMlirPath, ec);
+            if (ec) {
+                module.emitError("cannot open ") << dumpMlirPath << ": " << ec.message();
+                return failure();
+            }
+            module.print(os);
+            os << "\n";
+        }
+    }
+
+    
+
+
 
     //output buffers. insn_bytes->instruction region,
     //ucode_bytes -> uop record region. Both get written into the binary after the 4-byte length header.
@@ -226,6 +267,9 @@ static LogicalResult translateVTAtoBit(Operation *op, llvm::raw_ostream &output)
     return success();
 }
 
+
+
+
 //Registers the translation under the name "vta-binary", so the CLI
 //flag is --vta-binary. Claims VTADialect and func.
 static void registerVTATranslate() {
@@ -249,7 +293,7 @@ int main(int argc, char **argv) {
 }
 
 // cd ~/vta-mlir/build
-//./bin/vta-translate ~/Desktop/test.mlir --vta-binary -o ~/Desktop/result.txt
+//    ~/vta-mlir/build/bin/vta-translate /mnt/c/Users/LordFasha23/Desktop/test.mlir --vta-binary -o /mnt/c/Users/LordFasha23/Desktop/my_program.bin --vta-dump-mlir=/mnt/c/Users/LordFasha23/Desktop/my_program_IR.mlir
 
 /*
 cd ~/vta-mlir

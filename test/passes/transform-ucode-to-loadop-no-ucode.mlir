@@ -5,6 +5,6 @@ module {
     vta.finish
   }
 }
-// CHECK-NOT: vta.load
+// CHECK-NOT: vta.load.mov
 // CHECK: vta.finish
-// CHECK-NOT: vta.load
+// CHECK-NOT: vta.load.mov

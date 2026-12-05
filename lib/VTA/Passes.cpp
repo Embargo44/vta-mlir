@@ -19,6 +19,8 @@
 #include "VTA/VTADialect.h"
 #include "VTA/VTAOps.h"
 
+
+
 using namespace mlir;
 
 // Resolve an SSA constant operand; otherwise use the literal attribute value.
@@ -406,22 +408,18 @@ void TransformUcodeToLoadOpPass::runOnOperation() {
         builder.setInsertionPointAfter(ucodeOp);
         unsigned int n = ucodeOp.getRecords().size();
 
-        OperationState loadState(ucodeOp.getLoc(), vta::LoadUOPOp::getOperationName());
-        loadState.addAttribute("PopPrevDep", builder.getBoolAttr(false));
-        loadState.addAttribute("PopNextDep", builder.getBoolAttr(false));
-        loadState.addAttribute("PushPrevDep", builder.getBoolAttr(false));
-        loadState.addAttribute("PushNextDep", builder.getBoolAttr(false));
+        // Builds: vta.load.mov to(uop) sram(0) dram(0) y(1) x(n, n)
+        // Flags and pads are left out: absent = false / 0.
+        OperationState loadState(ucodeOp.getLoc(), vta::LoadMovOp::getOperationName());
+        loadState.addAttribute("to", builder.getIntegerAttr(builder.getIntegerType(32), static_cast<int64_t>(vta::BufId::uop)));
         loadState.addAttribute("SramBase", builder.getIntegerAttr(builder.getIntegerType(16), 0));
         loadState.addAttribute("DramBase", builder.getIntegerAttr(builder.getIntegerType(32), 0));
         loadState.addAttribute("YSize", builder.getIntegerAttr(builder.getIntegerType(16), 1));
         loadState.addAttribute("XSize", builder.getIntegerAttr(builder.getIntegerType(16), n));
         loadState.addAttribute("XStride", builder.getIntegerAttr(builder.getIntegerType(16), n));
-        loadState.addAttribute("YPad0", builder.getIntegerAttr(builder.getIntegerType(8), 0));
-        loadState.addAttribute("YPad1", builder.getIntegerAttr(builder.getIntegerType(8), 0));
-        loadState.addAttribute("XPad0", builder.getIntegerAttr(builder.getIntegerType(8), 0));
-        loadState.addAttribute("XPad1", builder.getIntegerAttr(builder.getIntegerType(8), 0));
 
-        loadState.addAttribute("operand_segment_sizes",builder.getI32VectorAttr({0, 0, 0, 0, 0, 0, 0, 0, 0}));
+        // One entry per optional SSA operand of load.mov: SramBase, DramBase, YSize, XSize, XStride.
+        loadState.addAttribute("operand_segment_sizes",builder.getI32VectorAttr({0, 0, 0, 0, 0}));
         builder.create(loadState);
         //cast everything for safety. If no problems (change at your own peril)
     });

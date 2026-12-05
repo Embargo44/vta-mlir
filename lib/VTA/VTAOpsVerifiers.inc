@@ -3,6 +3,9 @@
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //                                 SHARED VERIFICATION Methods
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+#include "mlir/Dialect/Arithmetic/IR/Arithmetic.h"
+
+
 
 // Resolve an SSA constant operand; otherwise use the literal attribute value.
 static int64_t getArithConstantValue(Value operand) {
@@ -16,146 +19,18 @@ static int64_t getFieldValue(Value operand, llvm::Optional<T> attributeValue) {
                    : static_cast<int64_t>(attributeValue.value_or(0));
 }
 
-static LogicalResult verifyLoad(LoadOpInterface load) {
-    Operation *op = load.getOperation();
 
-    if (load.getMemoryType() > 3)
-        return op->emitOpError("MemoryType must be 0-3 (UOP, WGT, INP, ACC)");
-    if (getFieldValue(load.getYPad0Operand(), load.getYPad0()) > 15)
-        return op->emitOpError("YPad0 must be 0-15");
-    if (getFieldValue(load.getYPad1Operand(), load.getYPad1()) > 15)
-        return op->emitOpError("YPad1 must be 0-15");
-    if (getFieldValue(load.getXPad0Operand(), load.getXPad0()) > 15)
-        return op->emitOpError("XPad0 must be 0-15");
-    if (getFieldValue(load.getXPad1Operand(), load.getXPad1()) > 15)
-        return op->emitOpError("XPad1 must be 0-15");
-
-    // Buffer bounds: SramBase + total elements must fit the SRAM depth.
-    int64_t extent = (getFieldValue(load.getYSizeOperand(), load.getYSize())
-                      + getFieldValue(load.getYPad0Operand(), load.getYPad0())
-                      + getFieldValue(load.getYPad1Operand(), load.getYPad1()))
-                   * (getFieldValue(load.getXSizeOperand(), load.getXSize())
-                      + getFieldValue(load.getXPad0Operand(), load.getXPad0())
-                      + getFieldValue(load.getXPad1Operand(), load.getXPad1()));
-    int64_t depth;
-    switch (load.getMemoryType()) {
-        case 0: depth = 1 << VTA_LOG_UOP_BUFF_DEPTH; break;
-        case 1: depth = 1 << VTA_LOG_WGT_BUFF_DEPTH; break;
-        case 2: depth = 1 << VTA_LOG_INP_BUFF_DEPTH; break;
-        case 3: depth = 1 << VTA_LOG_ACC_BUFF_DEPTH; break;
-        default: return success();
+//Verifier so all the values are arith.constant
+static LogicalResult verifyConstantOperands(Operation *op) {
+    for (OpOperand &use : op->getOpOperands()) {
+        auto cst = use.get().getDefiningOp<arith::ConstantOp>();  // null for block args / other ops
+        if (!cst || !cst.getValue().isa<IntegerAttr>())
+            return op->emitOpError("operand #")
+                   << use.getOperandNumber()
+                   << " must be defined by an integer arith.constant";
     }
-    if (getFieldValue(load.getSramBaseOperand(), load.getSramBase()) + extent > depth)
-        return op->emitOpError("load exceeds SRAM buffer bounds");
-
     return success();
 }
-
-static LogicalResult verifyStore(StoreOpInterface store) {
-    Operation *op = store.getOperation();
-
-    if (store.getMemoryType() != 4)
-        return op->emitOpError("MemoryType must be 4 (OUT)");
-    if (getFieldValue(store.getYPad0Operand(), store.getYPad0()) > 15)
-        return op->emitOpError("YPad0 must be 0-15");
-    if (getFieldValue(store.getYPad1Operand(), store.getYPad1()) > 15)
-        return op->emitOpError("YPad1 must be 0-15");
-    if (getFieldValue(store.getXPad0Operand(), store.getXPad0()) > 15)
-        return op->emitOpError("XPad0 must be 0-15");
-    if (getFieldValue(store.getXPad1Operand(), store.getXPad1()) > 15)
-        return op->emitOpError("XPad1 must be 0-15");
-
-    // Buffer bounds on the OUT buffer.
-    int64_t extent = (getFieldValue(store.getYSizeOperand(), store.getYSize())
-                      + getFieldValue(store.getYPad0Operand(), store.getYPad0())
-                      + getFieldValue(store.getYPad1Operand(), store.getYPad1()))
-                   * (getFieldValue(store.getXSizeOperand(), store.getXSize())
-                      + getFieldValue(store.getXPad0Operand(), store.getXPad0())
-                      + getFieldValue(store.getXPad1Operand(), store.getXPad1()));
-    int64_t depth = 1 << VTA_LOG_OUT_BUFF_DEPTH;
-    if (getFieldValue(store.getSramBaseOperand(), store.getSramBase()) + extent > depth)
-        return op->emitOpError("store exceeds SRAM buffer bounds");
-
-    return success();
-}
-
-static LogicalResult verifyGemm(GemmOpInterface gemm) {
-    Operation *op = gemm.getOperation();
-
-    if (getFieldValue(gemm.getUopBgnOperand(), gemm.getUopBgn()) > 127)
-        return op->emitOpError("UopBgn must be 0-127");
-    if (getFieldValue(gemm.getUopBgnOperand(), gemm.getUopBgn()) >
-        getFieldValue(gemm.getUopEndOperand(), gemm.getUopEnd()))
-        return op->emitOpError("UopBgn must be <= UopEnd");
-    if (!gemm.getResetReg() &&
-        getFieldValue(gemm.getUopEndOperand(), gemm.getUopEnd()) <=
-        getFieldValue(gemm.getUopBgnOperand(), gemm.getUopBgn()))
-        return op->emitOpError("UopEnd must be > UopBgn when ResetReg is false");
-    if (getFieldValue(gemm.getIterOutOperand(), gemm.getIterOut()) < 1)
-        return op->emitOpError("IterOut must be >= 1");
-    if (getFieldValue(gemm.getIterInOperand(), gemm.getIterIn()) < 1)
-        return op->emitOpError("IterIn must be >= 1");
-    if (getFieldValue(gemm.getIterOutOperand(), gemm.getIterOut()) > 16383)
-        return op->emitOpError("IterOut must be <= 16383");
-    if (getFieldValue(gemm.getIterInOperand(), gemm.getIterIn()) > 16383)
-        return op->emitOpError("IterIn must be <= 16383");
-    if (getFieldValue(gemm.getDstFactorOutOperand(), gemm.getDstFactorOut()) > 127)
-        return op->emitOpError("DstFactorOut must be 0-127");
-    if (getFieldValue(gemm.getDstFactorInOperand(), gemm.getDstFactorIn()) > 127)
-        return op->emitOpError("DstFactorIn must be 0-127");
-    if (getFieldValue(gemm.getSrcFactorOutOperand(), gemm.getSrcFactorOut()) > 127)
-        return op->emitOpError("SrcFactorOut must be 0-127");
-    if (getFieldValue(gemm.getSrcFactorInOperand(), gemm.getSrcFactorIn()) > 127)
-        return op->emitOpError("SrcFactorIn must be 0-127");
-    if (getFieldValue(gemm.getWgtFactorOutOperand(), gemm.getWgtFactorOut()) > 127)
-        return op->emitOpError("WgtFactorOut must be 0-127");
-    if (getFieldValue(gemm.getWgtFactorInOperand(), gemm.getWgtFactorIn()) > 127)
-        return op->emitOpError("WgtFactorIn must be 0-127");
-
-    return success();
-}
-
-static LogicalResult verifyAlu(AluOpInterface alu) {
-    Operation *op = alu.getOperation();
-
-    if (getFieldValue(alu.getUopBgnOperand(), alu.getUopBgn()) > 127)
-        return op->emitOpError("UopBgn must be 0-127");
-    if (getFieldValue(alu.getUopBgnOperand(), alu.getUopBgn()) >
-        getFieldValue(alu.getUopEndOperand(), alu.getUopEnd()))
-        return op->emitOpError("UopBgn must be <= UopEnd");
-    if (!alu.getResetReg() &&
-        getFieldValue(alu.getUopEndOperand(), alu.getUopEnd()) <=
-        getFieldValue(alu.getUopBgnOperand(), alu.getUopBgn()))
-        return op->emitOpError("UopEnd must be > UopBgn when ResetReg is false");
-    if (getFieldValue(alu.getIterOutOperand(), alu.getIterOut()) < 1)
-        return op->emitOpError("IterOut must be >= 1");
-    if (getFieldValue(alu.getIterInOperand(), alu.getIterIn()) < 1)
-        return op->emitOpError("IterIn must be >= 1");
-    if (getFieldValue(alu.getIterOutOperand(), alu.getIterOut()) > 16383)
-        return op->emitOpError("IterOut must be <= 16383");
-    if (getFieldValue(alu.getIterInOperand(), alu.getIterIn()) > 16383)
-        return op->emitOpError("IterIn must be <= 16383");
-    if (getFieldValue(alu.getDstFactorOutOperand(), alu.getDstFactorOut()) > 127)
-        return op->emitOpError("DstFactorOut must be 0-127");
-    if (getFieldValue(alu.getDstFactorInOperand(), alu.getDstFactorIn()) > 127)
-        return op->emitOpError("DstFactorIn must be 0-127");
-    if (getFieldValue(alu.getSrcFactorOutOperand(), alu.getSrcFactorOut()) > 127)
-        return op->emitOpError("SrcFactorOut must be 0-127");
-    if (getFieldValue(alu.getSrcFactorInOperand(), alu.getSrcFactorIn()) > 127)
-        return op->emitOpError("SrcFactorIn must be 0-127");
-    if (alu.getAluOpcode() > 4)
-        return op->emitOpError("AluOpcode must be 0-4 (MIN, MAX, ADD, SHR, MUL)");
-
-    //    if (alu.getUseImm() && alu.getAluOpcode() == 4) {
-    //    if (alu.getImm() >= (1 << VTA_MUL_ARG_BIT_WIDTH))
-    //        return op->emitOpError("MUL immediate must fit in 8 bits");}
-
-    return success();
-}
-
-
-
-
 
 
 
@@ -233,38 +108,92 @@ LogicalResult UcodeOp::verify() {
 //                                 LoadOP CUSTOM
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-LogicalResult LoadNoOp::verify() {
-    return verifyLoad(*this);
+// vta.load.mov
+// Errors: pads > 15, block does not fit the target buffer.
+// Warnings: zero size, stride < x when y > 1 (rows overlap in DRAM).
+LogicalResult LoadMovOp::verify() {
+    //Verifier so all the values are arith.constant
+    if (failed(verifyConstantOperands(getOperation()))) return failure();
+
+    int64_t yPad0 = getYPad0().value_or(0);
+    int64_t yPad1 = getYPad1().value_or(0);
+    int64_t xPad0 = getXPad0().value_or(0);
+    int64_t xPad1 = getXPad1().value_or(0);
+
+    if (yPad0 > 15)
+        return emitOpError("pad_top must be 0-15");
+    if (yPad1 > 15)
+        return emitOpError("pad_bot must be 0-15");
+    if (xPad0 > 15)
+        return emitOpError("pad_lft must be 0-15");
+    if (xPad1 > 15)
+        return emitOpError("pad_rgt must be 0-15");
+
+    int64_t ySize   = getFieldValue(getYSizeOperand(), getYSize());
+    int64_t xSize   = getFieldValue(getXSizeOperand(), getXSize());
+    int64_t xStride = getFieldValue(getXStrideOperand(), getXStride());
+
+    // Buffer bounds: SramBase + total elements must fit the SRAM depth.
+    int64_t extent = (ySize + yPad0 + yPad1) * (xSize + xPad0 + xPad1);
+    int64_t depth;
+    switch (getMemoryType()) {
+        case 0: depth = 1 << VTA_LOG_UOP_BUFF_DEPTH; break;   // uop
+        case 1: depth = 1 << VTA_LOG_WGT_BUFF_DEPTH; break;   // wgt
+        case 2: depth = 1 << VTA_LOG_INP_BUFF_DEPTH; break;   // inp
+        case 3: depth = 1 << VTA_LOG_ACC_BUFF_DEPTH; break;   // acc32
+        case 5: depth = 1 << VTA_LOG_ACC_BUFF_DEPTH; break;   // acc8 (also lands in ACC)
+        default: return success();
+    }
+    if (getFieldValue(getSramBaseOperand(), getSramBase()) + extent > depth)
+        return emitOpError("load exceeds SRAM buffer bounds");
+
+    // Warnings only.
+    if (ySize == 0 || xSize == 0)
+        ::mlir::emitWarning(getLoc(), "load has zero size (y or x is 0); it transfers nothing");
+    if (ySize > 1 && xStride < xSize)
+        ::mlir::emitWarning(getLoc(), "stride is smaller than x; rows overlap in DRAM");
+
+    return success();
 }
 
-LogicalResult LoadUOPOp::verify() {
-    return verifyLoad(*this);
-}
-
-LogicalResult LoadWGTOp::verify() {
-    return verifyLoad(*this);
-}
-
-LogicalResult LoadINPOp::verify() {
-    return verifyLoad(*this);
-}
-
-LogicalResult LoadACCOp::verify() {
-    return verifyLoad(*this);
+// All fields fixed: nothing to check.
+LogicalResult LoadNopOp::verify() {
+    return success();
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //                                 StoreOP CUSTOM
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+// vta.store.mov
+// Errors: block does not fit the buffer. (Memory type and pads are fixed by the op, not checked.)
+// Warnings: zero size, stride < x when y > 1 (rows overlap in DRAM).
+LogicalResult StoreMovOp::verify() {
+    //Verifier so all the values are arith.constant
+    if (failed(verifyConstantOperands(getOperation()))) return failure();
 
+    int64_t ySize   = getYSize().value_or(1);      // literal only, default 1
+    int64_t xSize   = getFieldValue(getXSizeOperand(), getXSize());
+    int64_t xStride = getXStride().value_or(1);    // literal only, default 1
 
-LogicalResult StoreOUTOp::verify() {
-    return verifyStore(*this);
+    // Buffer bounds on the OUT buffer.
+    int64_t extent = ySize * xSize;
+    int64_t depth = 1 << VTA_LOG_OUT_BUFF_DEPTH;
+    if (getFieldValue(getSramBaseOperand(), getSramBase()) + extent > depth)
+        return emitOpError("store exceeds SRAM buffer bounds");
+
+    // Warnings only.
+    if (ySize == 0 || xSize == 0)
+        ::mlir::emitWarning(getLoc(), "store has zero size (y or x is 0); it transfers nothing");
+    if (ySize > 1 && xStride < xSize)
+        ::mlir::emitWarning(getLoc(), "stride is smaller than x; rows overlap in DRAM");
+
+    return success();
 }
 
-LogicalResult StoreNoOp::verify() {
-    return verifyStore(*this);
+// All fields fixed: nothing to check.
+LogicalResult StoreNopOp::verify() {
+    return success();
 }
 
 
@@ -272,51 +201,163 @@ LogicalResult StoreNoOp::verify() {
 //                                ALU OP CUSTOM
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+// vta.comp.min
+// ResetReg is fixed to false on ALU ops, so the uop range must never be empty.
+LogicalResult CompMinOp::verify() {
+    //Verifier so all the values are arith.constant
+    if (failed(verifyConstantOperands(getOperation()))) return failure();
 
-LogicalResult AluMinImmOp::verify() {
-    return verifyAlu(*this);
+    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
+    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
+    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
+    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+
+    if (uopBgn > 127)
+        return emitOpError("uop begin must be 0-127");
+    if (uopEnd <= uopBgn)
+        return emitOpError("uop range must not be empty (end must be > begin)");
+    if (iterOut < 1 || iterOut > 16383)
+        return emitOpError("iter out must be 1-16383");
+    if (iterIn < 1 || iterIn > 16383)
+        return emitOpError("iter in must be 1-16383");
+    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+        return emitOpError("dst factor out must be 0-127");
+    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+        return emitOpError("dst factor in must be 0-127");
+    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+        return emitOpError("src factor out must be 0-127");
+    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+        return emitOpError("src factor in must be 0-127");
+
+    return success();
 }
 
-LogicalResult AluMaxImmOp::verify() {
-    return verifyAlu(*this);
+// vta.comp.max
+// ResetReg is fixed to false on ALU ops, so the uop range must never be empty.
+LogicalResult CompMaxOp::verify() {
+    //Verifier so all the values are arith.constant
+    if (failed(verifyConstantOperands(getOperation()))) return failure();
+
+    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
+    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
+    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
+    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+
+    if (uopBgn > 127)
+        return emitOpError("uop begin must be 0-127");
+    if (uopEnd <= uopBgn)
+        return emitOpError("uop range must not be empty (end must be > begin)");
+    if (iterOut < 1 || iterOut > 16383)
+        return emitOpError("iter out must be 1-16383");
+    if (iterIn < 1 || iterIn > 16383)
+        return emitOpError("iter in must be 1-16383");
+    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+        return emitOpError("dst factor out must be 0-127");
+    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+        return emitOpError("dst factor in must be 0-127");
+    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+        return emitOpError("src factor out must be 0-127");
+    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+        return emitOpError("src factor in must be 0-127");
+
+    return success();
 }
 
-LogicalResult AluAddImmOp::verify() {
-    return verifyAlu(*this);
+// vta.comp.add
+// ResetReg is fixed to false on ALU ops, so the uop range must never be empty.
+LogicalResult CompAddOp::verify() {
+    //Verifier so all the values are arith.constant
+    if (failed(verifyConstantOperands(getOperation()))) return failure();
+
+    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
+    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
+    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
+    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+
+    if (uopBgn > 127)
+        return emitOpError("uop begin must be 0-127");
+    if (uopEnd <= uopBgn)
+        return emitOpError("uop range must not be empty (end must be > begin)");
+    if (iterOut < 1 || iterOut > 16383)
+        return emitOpError("iter out must be 1-16383");
+    if (iterIn < 1 || iterIn > 16383)
+        return emitOpError("iter in must be 1-16383");
+    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+        return emitOpError("dst factor out must be 0-127");
+    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+        return emitOpError("dst factor in must be 0-127");
+    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+        return emitOpError("src factor out must be 0-127");
+    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+        return emitOpError("src factor in must be 0-127");
+
+    return success();
 }
 
-LogicalResult AluShfImmOp::verify() {
-    return verifyAlu(*this);
+// vta.comp.shf
+// ResetReg is fixed to false on ALU ops, so the uop range must never be empty.
+LogicalResult CompShfOp::verify() {
+    //Verifier so all the values are arith.constant
+    if (failed(verifyConstantOperands(getOperation()))) return failure();
+
+    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
+    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
+    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
+    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+
+    if (uopBgn > 127)
+        return emitOpError("uop begin must be 0-127");
+    if (uopEnd <= uopBgn)
+        return emitOpError("uop range must not be empty (end must be > begin)");
+    if (iterOut < 1 || iterOut > 16383)
+        return emitOpError("iter out must be 1-16383");
+    if (iterIn < 1 || iterIn > 16383)
+        return emitOpError("iter in must be 1-16383");
+    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+        return emitOpError("dst factor out must be 0-127");
+    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+        return emitOpError("dst factor in must be 0-127");
+    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+        return emitOpError("src factor out must be 0-127");
+    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+        return emitOpError("src factor in must be 0-127");
+
+    return success();
 }
 
-LogicalResult AluMulImmOp::verify() {
-    return verifyAlu(*this);
-}
+// vta.comp.mul
+// ResetReg is fixed to false on ALU ops, so the uop range must never be empty.
+LogicalResult CompMulOp::verify() {
+    //Verifier so all the values are arith.constant
+    if (failed(verifyConstantOperands(getOperation()))) return failure();
 
-LogicalResult AluMinOp::verify() {
-    return verifyAlu(*this);
-}
+    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
+    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
+    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
+    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
 
-LogicalResult AluMaxOp::verify() {
-    return verifyAlu(*this);
-}
+    if (uopBgn > 127)
+        return emitOpError("uop begin must be 0-127");
+    if (uopEnd <= uopBgn)
+        return emitOpError("uop range must not be empty (end must be > begin)");
+    if (iterOut < 1 || iterOut > 16383)
+        return emitOpError("iter out must be 1-16383");
+    if (iterIn < 1 || iterIn > 16383)
+        return emitOpError("iter in must be 1-16383");
+    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+        return emitOpError("dst factor out must be 0-127");
+    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+        return emitOpError("dst factor in must be 0-127");
+    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+        return emitOpError("src factor out must be 0-127");
+    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+        return emitOpError("src factor in must be 0-127");
 
-LogicalResult AluAddOp::verify() {
-    return verifyAlu(*this);
-}
+    //    if (alu.getUseImm() && alu.getAluOpcode() == 4) {
+    //    if (alu.getImm() >= (1 << VTA_MUL_ARG_BIT_WIDTH))
+    //        return op->emitOpError("MUL immediate must fit in 8 bits");}
 
-LogicalResult AluShfOp::verify() {
-    return verifyAlu(*this);
-    
-}
-
-LogicalResult AluMulOp::verify() {
-    return verifyAlu(*this);
-    
-}
-
-LogicalResult AluNoOp::verify() {
-    return verifyAlu(*this);
+    return success();
 }
 
 
@@ -325,16 +366,71 @@ LogicalResult AluNoOp::verify() {
 //                                 GemmOP CUSTOM
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-LogicalResult GemmResetOp::verify() {
-    return verifyGemm(*this);
+// vta.comp.gemm
+// ResetReg is fixed to false, so the uop range must not be empty.
+LogicalResult CompGemmOp::verify() {
+    //Verifier so all the values are arith.constant
+    if (failed(verifyConstantOperands(getOperation()))) return failure();
+
+    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
+    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
+    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
+    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+
+    if (uopBgn > 127)
+        return emitOpError("uop begin must be 0-127");
+    if (uopEnd <= uopBgn)
+        return emitOpError("uop range must not be empty (end must be > begin)");
+    if (iterOut < 1 || iterOut > 16383)
+        return emitOpError("iter out must be 1-16383");
+    if (iterIn < 1 || iterIn > 16383)
+        return emitOpError("iter in must be 1-16383");
+    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+        return emitOpError("acc factor out must be 0-127");
+    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+        return emitOpError("acc factor in must be 0-127");
+    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+        return emitOpError("inp factor out must be 0-127");
+    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+        return emitOpError("inp factor in must be 0-127");
+    if (getFieldValue(getWgtFactorOutOperand(), getWgtFactorOut()) > 127)
+        return emitOpError("wgt factor out must be 0-127");
+    if (getFieldValue(getWgtFactorInOperand(), getWgtFactorIn()) > 127)
+        return emitOpError("wgt factor in must be 0-127");
+
+    return success();
 }
 
-LogicalResult GemmNoResetOp::verify() {
-    return verifyGemm(*this);
+// vta.comp.rst
+// ResetReg is fixed to true: an empty uop range is allowed. acc steps are literal only.
+LogicalResult CompRstOp::verify() {
+    //Verifier so all the values are arith.constant
+    if (failed(verifyConstantOperands(getOperation()))) return failure();
+
+    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
+    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
+    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
+    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+
+    if (uopBgn > 127)
+        return emitOpError("uop begin must be 0-127");
+    if (uopBgn > uopEnd)
+        return emitOpError("uop begin must be <= uop end");
+    if (iterOut < 1 || iterOut > 16383)
+        return emitOpError("iter out must be 1-16383");
+    if (iterIn < 1 || iterIn > 16383)
+        return emitOpError("iter in must be 1-16383");
+    if (getDstFactorOut().value_or(0) > 127)
+        return emitOpError("acc factor out must be 0-127");
+    if (getDstFactorIn().value_or(0) > 127)
+        return emitOpError("acc factor in must be 0-127");
+
+    return success();
 }
 
-LogicalResult GemmNoOp::verify() {
-    return verifyGemm(*this);
+// Empty uop range (0 to 0) with reset false is intentional here: not checked.
+LogicalResult CompNopOp::verify() {
+    return success();
 }
 
 
@@ -351,11 +447,11 @@ LogicalResult GemmNoOp::verify() {
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 LogicalResult LoadOp::verify() {
-    return verifyLoad(*this);
+    return success();
 }
 
 LogicalResult StoreOp::verify() {
-    return verifyStore(*this);
+    return success();
 }
 
 LogicalResult AluOp::verify() {
@@ -364,9 +460,16 @@ LogicalResult AluOp::verify() {
 }
 
 LogicalResult GemmOp::verify() {
-    return verifyGemm(*this);
+    return success();
 }
 
 
 
 
+
+/*
+
+cd ~/vta-mlir/build
+make check-vta
+
+*/

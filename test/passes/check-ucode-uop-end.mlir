@@ -4,7 +4,7 @@
 module {
   vta.func @out_of_range() {
     vta.ucode {Records = [[0, 0, 0]]}
-    vta.gemm reset false, uop 0 to 2, iter 1 x 1, dst 0, 0, src 0, 0, wgt 0, 0
+    vta.comp.gemm uop(0, 2) iter(1, 1) acc(0, 0) inp(0, 0) wgt(0, 0)
     vta.finish
   }
 }

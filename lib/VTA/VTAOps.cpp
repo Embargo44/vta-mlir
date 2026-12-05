@@ -26,6 +26,8 @@ using namespace mlir::vta;
 
 //Needed for the interfaces
 #include "VTA/VTAInterfaces.cpp.inc"
+//Enum attributes (BufId)
+#include "VTA/VTAEnums.cpp.inc"
 #include "VTA/VTAOps.cpp.inc"
 
 

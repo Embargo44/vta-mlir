@@ -10,6 +10,7 @@ add_mlir_dialect_library(MLIRVTA
         MLIRVTAOpsIncGen
         MLIRVTAInterfacesIncGen
         MLIRVTAPassIncGen
+        MLIRVTAEnumsIncGen
 
         LINK_LIBS PUBLIC
         MLIRIR

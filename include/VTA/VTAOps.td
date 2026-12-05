@@ -5,6 +5,7 @@
 
 
 //Generates VTAOps.h.inc, VTAOps.cpp.inc, VTAOpsDialect.h.inc/cpp.inc, VTAOpsTypes.h.inc/cpp.inc, VTAPasses.h.inc (see add_mlir_dialect in include/VTA/CMakeLists.txt).
+//Also VTAEnums.h.inc/cpp.inc for the enum attributes (BufId), see include/VTA/CMakeLists.txt.
 #ifndef VTA_OPS
 #define VTA_OPS
 
@@ -14,6 +15,7 @@ include "VTA/VTAInterfaces.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 include "mlir/IR/OpBase.td"
+include "mlir/IR/EnumAttr.td"
 include "mlir/IR/SymbolInterfaces.td"
 include "mlir/Pass/PassBase.td"
 
@@ -102,16 +104,36 @@ def UcodeOp : VTA_Op<"ucode"> {
 //                                         LOAD OP CUSTOM
 ////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+// Syntax overview (cosmetic layer over the same interfaces):
+//   <x|%>  = literal or arith.constant SSA value.   <n> = literal only.   [ ... ] = optional.
+//   Fields that make no sense for an op are not attributes: their interface getter returns a fixed value.
+//   Flags are unit attributes in { }: present = set, absent = clear.
+
+// Buffer selected by vta.load.mov to(...). 
+// Values are the hardware memory-type IDs (4 = OUT is used only by stores).
+def VTA_BufId : I32EnumAttr<"BufId", "VTA on-chip buffer", [
+    I32EnumAttrCase<"uop",   0>,
+    I32EnumAttrCase<"wgt",   1>,
+    I32EnumAttrCase<"inp",   2>,
+    I32EnumAttrCase<"acc32", 3>,
+    I32EnumAttrCase<"acc8",  5>
+]> {
+    let cppNamespace = "::mlir::vta";
+}
+
 //======================================================================================================================
 // LOAD OPERATIONS
 //======================================================================================================================
 
-class VTA_LoadBase<string mnemonic> : VTA_Load_Op<mnemonic, [AttrSizedOperandSegments]> {
+// LOAD MOV:  DRAM -> SRAM
+// vta.load.mov to(bufid) sram(<x|%>) dram(<x|%>) y(<x|%>) x(<x|%>, <x|%>) [pad_top(<n>)] [pad_bot(<n>)] [pad_lft(<n>)] [pad_rgt(<n>)] {pop_comp, push_comp}
+// Pads are literal only (no SSA), absent = 0.
+// Flags map to the next-bits (pop_comp = PopNextDep, push_comp = PushNextDep), also for uop/acc32/acc8.
+def LoadMovOp : VTA_Load_Op<"load.mov", [AttrSizedOperandSegments]> {
     let arguments = (ins
-        DefaultValuedAttr<I1Attr, "false">:$PopPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PopNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushNextDep,
+        VTA_BufId:$to,
+        UnitAttr:$pop_comp,
+        UnitAttr:$push_comp,
 
         Optional<I16>:$SramBaseOperand,
         OptionalAttr<I16Attr>:$SramBase,
@@ -123,127 +145,67 @@ class VTA_LoadBase<string mnemonic> : VTA_Load_Op<mnemonic, [AttrSizedOperandSeg
         OptionalAttr<I16Attr>:$XSize,
         Optional<I16>:$XStrideOperand,
         OptionalAttr<I16Attr>:$XStride,
-        Optional<I8>:$YPad0Operand,
-        DefaultValuedAttr<I8Attr, "0">:$YPad0,
-        Optional<I8>:$YPad1Operand,
-        DefaultValuedAttr<I8Attr, "0">:$YPad1,
-        Optional<I8>:$XPad0Operand,
-        DefaultValuedAttr<I8Attr, "0">:$XPad0,
-        Optional<I8>:$XPad1Operand,
-        DefaultValuedAttr<I8Attr, "0">:$XPad1
-    );
-
-    let results = (outs);
-
-    let assemblyFormat = [{
-        `sram` ($SramBase^):($SramBaseOperand)? `,`
-        `dram` ($DramBase^):($DramBaseOperand)? `,`
-        `size` ($YSize^):($YSizeOperand)? `x` ($XSize^):($XSizeOperand)? `,`
-        `stride` ($XStride^):($XStrideOperand)?
-        (`y_pad0` $YPad0Operand^)?
-        (`y_pad1` $YPad1Operand^)?
-        (`x_pad0` $XPad0Operand^)?
-        (`x_pad1` $XPad1Operand^)?
-        attr-dict
-    }];
-
-    let hasVerifier = 1;
-}
-
-// LOAD INP
-def LoadINPOp : VTA_Load_Op<"load_INP", [AttrSizedOperandSegments]> {
-    let arguments = (ins
-        DefaultValuedAttr<I1Attr, "false">:$PopPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PopNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushNextDep,
-
-        Optional<I16>:$SramBaseOperand,
-        OptionalAttr<I16Attr>:$SramBase,
-        Optional<I32>:$DramBaseOperand,
-        OptionalAttr<I32Attr>:$DramBase,
-        Optional<I16>:$YSizeOperand,
-        OptionalAttr<I16Attr>:$YSize,
-        Optional<I16>:$XSizeOperand,
-        OptionalAttr<I16Attr>:$XSize,
-        Optional<I16>:$XStrideOperand,
-        OptionalAttr<I16Attr>:$XStride,
-        Optional<I8>:$YPad0Operand,
         OptionalAttr<I8Attr>:$YPad0,
-        Optional<I8>:$YPad1Operand,
         OptionalAttr<I8Attr>:$YPad1,
-        Optional<I8>:$XPad0Operand,
         OptionalAttr<I8Attr>:$XPad0,
-        Optional<I8>:$XPad1Operand,
         OptionalAttr<I8Attr>:$XPad1
     );
 
     let extraClassDeclaration = [{
         uint8_t getOpcode() { return VTA_OPCODE_LOAD; }
-        uint8_t getMemoryType() { return 2; }
+        uint8_t getMemoryType() { return static_cast<uint8_t>(getTo()); }
+
+        bool getPopPrevDep()  { return false; }
+        bool getPushPrevDep() { return false; }
+        bool getPopNextDep()  { return getPopComp(); }
+        bool getPushNextDep() { return getPushComp(); }
     }];
 
     let results = (outs);
 
     let assemblyFormat = [{
-        `sram` ($SramBase^):($SramBaseOperand)? `,`
-        `dram` ($DramBase^):($DramBaseOperand)? `,`
-        `size` ($YSize^):($YSizeOperand)? `x` ($XSize^):($XSizeOperand)? `,`
-        `stride` ($XStride^):($XStrideOperand)? `,`
-        `pad` ($YPad0^):($YPad0Operand)? `,` ($YPad1^):($YPad1Operand)? `,`
-              ($XPad0^):($XPad0Operand)? `,` ($XPad1^):($XPad1Operand)?
+        `to` `(` $to `)`
+        `sram` `(` ($SramBase^):($SramBaseOperand)? `)`
+        `dram` `(` ($DramBase^):($DramBaseOperand)? `)`
+        `y` `(` ($YSize^):($YSizeOperand)? `)`
+        `x` `(` ($XSize^):($XSizeOperand)? `,` ($XStride^):($XStrideOperand)? `)`
+        (`pad_top` `(` $YPad0^ `)`)?
+        (`pad_bot` `(` $YPad1^ `)`)?
+        (`pad_lft` `(` $XPad0^ `)`)?
+        (`pad_rgt` `(` $XPad1^ `)`)?
         attr-dict
     }];
 
     let hasVerifier = 1;
 }
 
-// LOAD UOP
-def LoadUOPOp : VTA_LoadBase<"load_UOP"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_LOAD; }
-        uint8_t getMemoryType() { return 0; }
-    }];
-}
-
-// LOAD WGT
-def LoadWGTOp : VTA_LoadBase<"load_WGT"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_LOAD; }
-        uint8_t getMemoryType() { return 1; }
-    }];
-}
-
-// LOAD ACC
-def LoadACCOp : VTA_LoadBase<"load_ACC"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_LOAD; }
-        uint8_t getMemoryType() { return 3; }
-    }];
-}
-
-// LOAD NO-OP
-def LoadNoOp : VTA_Load_Op<"load_NoOp"> {
+// LOAD NO-OP:  only passes a token on the load module.
+// vta.load.nop {pop_comp, push_comp}
+// Every field is fixed. Memory type is inp so the instruction is dispatched to the load module.
+def LoadNopOp : VTA_Load_Op<"load.nop"> {
     let arguments = (ins
-        DefaultValuedAttr<I1Attr, "false">:$PopPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PopNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushNextDep,
-
-        DefaultValuedAttr<I8Attr, "0">:$MemoryType,
-        DefaultValuedAttr<I16Attr, "0">:$SramBase,
-        DefaultValuedAttr<I32Attr, "0">:$DramBase,
-        DefaultValuedAttr<I16Attr, "0">:$YSize,
-        DefaultValuedAttr<I16Attr, "0">:$XSize,
-        DefaultValuedAttr<I16Attr, "0">:$XStride,
-        DefaultValuedAttr<I8Attr, "0">:$YPad0,
-        DefaultValuedAttr<I8Attr, "0">:$YPad1,
-        DefaultValuedAttr<I8Attr, "0">:$XPad0,
-        DefaultValuedAttr<I8Attr, "0">:$XPad1
+        UnitAttr:$pop_comp,
+        UnitAttr:$push_comp
     );
 
     let extraClassDeclaration = [{
         uint8_t getOpcode() { return VTA_OPCODE_LOAD; }
+        uint8_t getMemoryType() { return 2; }
+
+        bool getPopPrevDep()  { return false; }
+        bool getPushPrevDep() { return false; }
+        bool getPopNextDep()  { return getPopComp(); }
+        bool getPushNextDep() { return getPushComp(); }
+
+        llvm::Optional<uint16_t> getSramBase() { return uint16_t(0); }
+        llvm::Optional<uint32_t> getDramBase() { return uint32_t(0); }
+        llvm::Optional<uint16_t> getYSize()    { return uint16_t(0); }
+        llvm::Optional<uint16_t> getXSize()    { return uint16_t(0); }
+        llvm::Optional<uint16_t> getXStride()  { return uint16_t(0); }
+        llvm::Optional<uint8_t>  getYPad0()    { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getYPad1()    { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getXPad0()    { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getXPad1()    { return uint8_t(0); }
     }];
 
     let results = (outs);
@@ -256,79 +218,84 @@ def LoadNoOp : VTA_Load_Op<"load_NoOp"> {
 // STORE OPERATIONS
 //======================================================================================================================
 
-// STORE OUT
-def StoreOUTOp : VTA_Store_Op<"store_OUT", [AttrSizedOperandSegments]> {
+// STORE MOV:  ACC rows -> DRAM, truncated to int8.
+// vta.store.mov sram(<x|%>) dram(<x|%>) [y(<n>)] x(<x|%> [, <n>]) {pop_comp, push_comp}
+// y and the stride are literal only (no SSA), absent = 1.
+// Memory type (4 = OUT) and pads (0) are fixed.
+def StoreMovOp : VTA_Store_Op<"store.mov", [AttrSizedOperandSegments]> {
     let arguments = (ins
-        DefaultValuedAttr<I1Attr, "false">:$PopPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PopNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushNextDep,
+        UnitAttr:$pop_comp,
+        UnitAttr:$push_comp,
 
         Optional<I16>:$SramBaseOperand,
-        DefaultValuedAttr<I16Attr, "0">:$SramBase,
+        OptionalAttr<I16Attr>:$SramBase,
         Optional<I32>:$DramBaseOperand,
         OptionalAttr<I32Attr>:$DramBase,
-        Optional<I16>:$YSizeOperand,
-        DefaultValuedAttr<I16Attr, "1">:$YSize,
+        OptionalAttr<I16Attr>:$StoreYSize,
         Optional<I16>:$XSizeOperand,
         OptionalAttr<I16Attr>:$XSize,
-        Optional<I16>:$XStrideOperand,
-        DefaultValuedAttr<I16Attr, "1">:$XStride,
-        Optional<I8>:$YPad0Operand,
-        DefaultValuedAttr<I8Attr, "0">:$YPad0,
-        Optional<I8>:$YPad1Operand,
-        DefaultValuedAttr<I8Attr, "0">:$YPad1,
-        Optional<I8>:$XPad0Operand,
-        DefaultValuedAttr<I8Attr, "0">:$XPad0,
-        Optional<I8>:$XPad1Operand,
-        DefaultValuedAttr<I8Attr, "0">:$XPad1
+        OptionalAttr<I16Attr>:$StoreXStride
     );
 
     let extraClassDeclaration = [{
         uint8_t getOpcode() { return VTA_OPCODE_STORE; }
         uint8_t getMemoryType() { return 4; }
+
+        bool getPopPrevDep()  { return getPopComp(); }
+        bool getPushPrevDep() { return getPushComp(); }
+        bool getPopNextDep()  { return false; }
+        bool getPushNextDep() { return false; }
+
+        // Literal-only fields with default 1.
+        llvm::Optional<uint16_t> getYSize()   { return uint16_t(getStoreYSize().value_or(1)); }
+        llvm::Optional<uint16_t> getXStride() { return uint16_t(getStoreXStride().value_or(1)); }
+
+        llvm::Optional<uint8_t> getYPad0() { return uint8_t(0); }
+        llvm::Optional<uint8_t> getYPad1() { return uint8_t(0); }
+        llvm::Optional<uint8_t> getXPad0() { return uint8_t(0); }
+        llvm::Optional<uint8_t> getXPad1() { return uint8_t(0); }
     }];
 
     let results = (outs);
 
     let assemblyFormat = [{
-        `dram` ($DramBase^):($DramBaseOperand)? `,`
-        `size` ($XSize^):($XSizeOperand)?
-        (`sram` $SramBaseOperand^)?
-        (`ysize` $YSizeOperand^)?
-        (`stride` $XStrideOperand^)?
-        (`y_pad0` $YPad0Operand^)?
-        (`y_pad1` $YPad1Operand^)?
-        (`x_pad0` $XPad0Operand^)?
-        (`x_pad1` $XPad1Operand^)?
+        `sram` `(` ($SramBase^):($SramBaseOperand)? `)`
+        `dram` `(` ($DramBase^):($DramBaseOperand)? `)`
+        (`y` `(` $StoreYSize^ `)`)?
+        `x` `(` ($XSize^):($XSizeOperand)? (`,` $StoreXStride^)? `)`
         attr-dict
     }];
 
     let hasVerifier = 1;
 }
 
-// STORE NO-OP
-def StoreNoOp : VTA_Store_Op<"store_NoOp"> {
+// STORE NO-OP:  only passes a token on the store module.
+// vta.store.nop {pop_comp, push_comp}
+// Every field is fixed. Memory type 4 (OUT).
+def StoreNopOp : VTA_Store_Op<"store.nop"> {
     let arguments = (ins
-        DefaultValuedAttr<I1Attr, "false">:$PopPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PopNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushNextDep,
-
-        DefaultValuedAttr<I8Attr, "4">:$MemoryType,
-        DefaultValuedAttr<I16Attr, "0">:$SramBase,
-        DefaultValuedAttr<I32Attr, "0">:$DramBase,
-        DefaultValuedAttr<I16Attr, "0">:$YSize,
-        DefaultValuedAttr<I16Attr, "0">:$XSize,
-        DefaultValuedAttr<I16Attr, "0">:$XStride,
-        DefaultValuedAttr<I8Attr, "0">:$YPad0,
-        DefaultValuedAttr<I8Attr, "0">:$YPad1,
-        DefaultValuedAttr<I8Attr, "0">:$XPad0,
-        DefaultValuedAttr<I8Attr, "0">:$XPad1
+        UnitAttr:$pop_comp,
+        UnitAttr:$push_comp
     );
 
     let extraClassDeclaration = [{
         uint8_t getOpcode() { return VTA_OPCODE_STORE; }
+        uint8_t getMemoryType() { return 4; }
+
+        bool getPopPrevDep()  { return getPopComp(); }
+        bool getPushPrevDep() { return getPushComp(); }
+        bool getPopNextDep()  { return false; }
+        bool getPushNextDep() { return false; }
+
+        llvm::Optional<uint16_t> getSramBase() { return uint16_t(0); }
+        llvm::Optional<uint32_t> getDramBase() { return uint32_t(0); }
+        llvm::Optional<uint16_t> getYSize()    { return uint16_t(0); }
+        llvm::Optional<uint16_t> getXSize()    { return uint16_t(0); }
+        llvm::Optional<uint16_t> getXStride()  { return uint16_t(0); }
+        llvm::Optional<uint8_t>  getYPad0()    { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getYPad1()    { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getXPad0()    { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getXPad1()    { return uint8_t(0); }
     }];
 
     let results = (outs);
@@ -341,14 +308,16 @@ def StoreNoOp : VTA_Store_Op<"store_NoOp"> {
 // ALU OPERATIONS
 //======================================================================================================================
 
-// IMMEDIATE ALU OPERATIONS
-class VTA_AluImmBase<string mnemonic> : VTA_Alu_Op<mnemonic, [AttrSizedOperandSegments]> {
+// vta.comp.<min|max|add|shf|mul> uop(<x|%>, <x|%>) iter(<x|%>, <x|%>) dst(<x|%>, <x|%>) src(<x|%>, <x|%>) [imm(%v)] {pop_load, push_load, pop_store, push_store}
+// imm is SSA only (arith.constant), no literal. Present = immediate mode, absent = register mode.
+// ResetReg is fixed to false (reset is vta.comp.rst).
+// Flags: pop_load/push_load = Pop/PushPrevDep, pop_store/push_store = Pop/PushNextDep.
+class VTA_CompAluBase<string mnemonic, string aluOpcode> : VTA_Alu_Op<mnemonic, [AttrSizedOperandSegments]> {
     let arguments = (ins
-        DefaultValuedAttr<I1Attr, "false">:$PopPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PopNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$ResetReg,
+        UnitAttr:$pop_load,
+        UnitAttr:$push_load,
+        UnitAttr:$pop_store,
+        UnitAttr:$push_store,
 
         Optional<I8>:$UopBgnOperand,
         OptionalAttr<I8Attr>:$UopBgn,
@@ -366,252 +335,66 @@ class VTA_AluImmBase<string mnemonic> : VTA_Alu_Op<mnemonic, [AttrSizedOperandSe
         OptionalAttr<I8Attr>:$SrcFactorOut,
         Optional<I8>:$SrcFactorInOperand,
         OptionalAttr<I8Attr>:$SrcFactorIn,
-        //I16Attr:$Imm
-        Optional<I16>:$ImmOperand,
-        OptionalAttr<I16Attr>:$Imm
+        Optional<I16>:$ImmOperand
     );
+
+    let extraClassDeclaration = [{
+        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
+        bool getResetReg() { return false; }
+
+        // Immediate mode = imm operand present. The literal Imm is fixed to 0 (unused).
+        bool getUseImm() { return static_cast<bool>(getImmOperand()); }
+        llvm::Optional<uint16_t> getImm() { return uint16_t(0); }
+
+        bool getPopPrevDep()  { return getPopLoad(); }
+        bool getPushPrevDep() { return getPushLoad(); }
+        bool getPopNextDep()  { return getPopStore(); }
+        bool getPushNextDep() { return getPushStore(); }
+    }] # "\n        uint8_t getAluOpcode() { return " # aluOpcode # "; }\n";
 
     let results = (outs);
 
     let assemblyFormat = [{
-        (`imm` $Imm^):($ImmOperand)? `,`
-        `uop` ($UopBgn^):($UopBgnOperand)? `to` ($UopEnd^):($UopEndOperand)? `,`
-        `iter` ($IterOut^):($IterOutOperand)? `x` ($IterIn^):($IterInOperand)? `,`
-        `dst` ($DstFactorOut^):($DstFactorOutOperand)? `,` ($DstFactorIn^):($DstFactorInOperand)? `,`
-        `src` ($SrcFactorOut^):($SrcFactorOutOperand)? `,` ($SrcFactorIn^):($SrcFactorInOperand)?
+        `uop` `(` ($UopBgn^):($UopBgnOperand)? `,` ($UopEnd^):($UopEndOperand)? `)`
+        `iter` `(` ($IterOut^):($IterOutOperand)? `,` ($IterIn^):($IterInOperand)? `)`
+        `dst` `(` ($DstFactorOut^):($DstFactorOutOperand)? `,` ($DstFactorIn^):($DstFactorInOperand)? `)`
+        `src` `(` ($SrcFactorOut^):($SrcFactorOutOperand)? `,` ($SrcFactorIn^):($SrcFactorInOperand)? `)`
+        (`imm` `(` $ImmOperand^ `)`)?
         attr-dict
     }];
 
     let hasVerifier = 1;
 }
 
-// REGISTER ALU OPERATIONS
-class VTA_AluRegBase<string mnemonic> : VTA_Alu_Op<mnemonic, [AttrSizedOperandSegments]> {
-    let arguments = (ins
-        DefaultValuedAttr<I1Attr, "false">:$PopPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PopNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$ResetReg,
+// ALU: MIN
+def CompMinOp : VTA_CompAluBase<"comp.min", "0">;
 
-        Optional<I8>:$UopBgnOperand,
-        OptionalAttr<I8Attr>:$UopBgn,
-        Optional<I8>:$UopEndOperand,
-        OptionalAttr<I8Attr>:$UopEnd,
-        Optional<I16>:$IterOutOperand,
-        OptionalAttr<I16Attr>:$IterOut,
-        Optional<I16>:$IterInOperand,
-        OptionalAttr<I16Attr>:$IterIn,
-        Optional<I8>:$DstFactorOutOperand,
-        OptionalAttr<I8Attr>:$DstFactorOut,
-        Optional<I8>:$DstFactorInOperand,
-        OptionalAttr<I8Attr>:$DstFactorIn,
-        Optional<I8>:$SrcFactorOutOperand,
-        OptionalAttr<I8Attr>:$SrcFactorOut,
-        Optional<I8>:$SrcFactorInOperand,
-        OptionalAttr<I8Attr>:$SrcFactorIn,
-        Optional<I16>:$ImmOperand,
-        DefaultValuedAttr<I16Attr, "0">:$Imm
-    );
+// ALU: MAX
+def CompMaxOp : VTA_CompAluBase<"comp.max", "1">;
 
-    let results = (outs);
+// ALU: ADD
+def CompAddOp : VTA_CompAluBase<"comp.add", "2">;
 
-    let assemblyFormat = [{
-        `uop` ($UopBgn^):($UopBgnOperand)? `to` ($UopEnd^):($UopEndOperand)? `,`
-        `iter` ($IterOut^):($IterOutOperand)? `x` ($IterIn^):($IterInOperand)? `,`
-        `dst` ($DstFactorOut^):($DstFactorOutOperand)? `,` ($DstFactorIn^):($DstFactorInOperand)? `,`
-        `src` ($SrcFactorOut^):($SrcFactorOutOperand)? `,` ($SrcFactorIn^):($SrcFactorInOperand)?
-        (`imm_operand` $ImmOperand^)?
-        attr-dict
-    }];
+// ALU: SHIFT (both directions: positive = right, negative = left)
+def CompShfOp : VTA_CompAluBase<"comp.shf", "3">;
 
-    let hasVerifier = 1;
-}
-
-// IMMEDIATE ALU: MIN
-def AluMinImmOp : VTA_AluImmBase<"alu_MIN_imm"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
-        uint8_t getAluOpcode() { return 0; }
-        bool getUseImm() { return true; }
-    }];
-}
-
-// IMMEDIATE ALU: MAX
-def AluMaxImmOp : VTA_AluImmBase<"alu_MAX_imm"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
-        uint8_t getAluOpcode() { return 1; }
-        bool getUseImm() { return true; }
-    }];
-}
-
-// IMMEDIATE ALU: ADD
-def AluAddImmOp : VTA_AluImmBase<"alu_ADD_imm"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
-        uint8_t getAluOpcode() { return 2; }
-        bool getUseImm() { return true; }
-    }];
-}
-
-// IMMEDIATE ALU: SHIFT
-def AluShfImmOp : VTA_AluImmBase<"alu_SHF_imm"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
-        uint8_t getAluOpcode() { return 3; }
-        bool getUseImm() { return true; }
-    }];
-}
-
-// IMMEDIATE ALU: MUL
-def AluMulImmOp : VTA_AluImmBase<"alu_MUL_imm"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
-        uint8_t getAluOpcode() { return 4; }
-        bool getUseImm() { return true; }
-    }];
-}
-
-// REGISTER ALU: MIN
-def AluMinOp : VTA_AluRegBase<"alu_MIN"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
-        uint8_t getAluOpcode() { return 0; }
-        bool getUseImm() { return false; }
-    }];
-}
-
-// REGISTER ALU: MAX
-def AluMaxOp : VTA_AluRegBase<"alu_MAX"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
-        uint8_t getAluOpcode() { return 1; }
-        bool getUseImm() { return false; }
-    }];
-}
-
-// REGISTER ALU: ADD
-def AluAddOp : VTA_AluRegBase<"alu_ADD"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
-        uint8_t getAluOpcode() { return 2; }
-        bool getUseImm() { return false; }
-    }];
-}
-
-// REGISTER ALU: SHIFT
-def AluShfOp : VTA_AluRegBase<"alu_SHF"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
-        uint8_t getAluOpcode() { return 3; }
-        bool getUseImm() { return false; }
-    }];
-}
-
-// REGISTER ALU: MUL
-def AluMulOp : VTA_AluRegBase<"alu_MUL"> {
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
-        uint8_t getAluOpcode() { return 4; }
-        bool getUseImm() { return false; }
-    }];
-}
-
-// ALU NO-OP
-def AluNoOp : VTA_Alu_Op<"alu_NoOp"> {
-    let arguments = (ins
-        DefaultValuedAttr<I1Attr, "false">:$PopPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PopNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$ResetReg,
-
-        DefaultValuedAttr<I8Attr, "0">:$UopBgn,
-        DefaultValuedAttr<I8Attr, "0">:$UopEnd,
-        DefaultValuedAttr<I16Attr, "1">:$IterOut,
-        DefaultValuedAttr<I16Attr, "1">:$IterIn,
-        DefaultValuedAttr<I8Attr, "0">:$DstFactorOut,
-        DefaultValuedAttr<I8Attr, "0">:$DstFactorIn,
-        DefaultValuedAttr<I8Attr, "0">:$SrcFactorOut,
-        DefaultValuedAttr<I8Attr, "0">:$SrcFactorIn,
-        DefaultValuedAttr<I8Attr, "0">:$AluOpcode,
-        DefaultValuedAttr<I1Attr, "false">:$UseImm,
-        DefaultValuedAttr<I16Attr, "0">:$Imm
-    );
-
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_ALU; }
-    }];
-
-    let results = (outs);
-    let assemblyFormat = "attr-dict";
-    let hasVerifier = 1;
-}
+// ALU: MUL
+def CompMulOp : VTA_CompAluBase<"comp.mul", "4">;
 
 
 //======================================================================================================================
 // GEMM OPERATIONS
 //======================================================================================================================
 
-// GEMM RESET
-def GemmResetOp : VTA_Gemm_Op<"gemm_Reset", [AttrSizedOperandSegments]> {
+// GEMM ACCUMULATE:  acc += inp . wgt
+// vta.comp.gemm uop(<x|%>, <x|%>) iter(<x|%>, <x|%>) acc(<x|%>, <x|%>) inp(<x|%>, <x|%>) wgt(<x|%>, <x|%>) {pop_load, push_load, pop_store, push_store}
+// acc/inp/wgt = dst/src/wgt factors. ResetReg is fixed to false.
+def CompGemmOp : VTA_Gemm_Op<"comp.gemm", [AttrSizedOperandSegments]> {
     let arguments = (ins
-        DefaultValuedAttr<I1Attr, "false">:$PopPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PopNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushNextDep,
-
-        Optional<I8>:$UopBgnOperand,
-        OptionalAttr<I8Attr>:$UopBgn,
-        Optional<I8>:$UopEndOperand,
-        OptionalAttr<I8Attr>:$UopEnd,
-        Optional<I16>:$IterOutOperand,
-        OptionalAttr<I16Attr>:$IterOut,
-        Optional<I16>:$IterInOperand,
-        OptionalAttr<I16Attr>:$IterIn,
-        Optional<I8>:$DstFactorOutOperand,
-        OptionalAttr<I8Attr>:$DstFactorOut,
-        Optional<I8>:$DstFactorInOperand,
-        OptionalAttr<I8Attr>:$DstFactorIn,
-        Optional<I8>:$SrcFactorOutOperand,
-        DefaultValuedAttr<I8Attr, "0">:$SrcFactorOut,
-        Optional<I8>:$SrcFactorInOperand,
-        DefaultValuedAttr<I8Attr, "0">:$SrcFactorIn,
-        Optional<I8>:$WgtFactorOutOperand,
-        DefaultValuedAttr<I8Attr, "0">:$WgtFactorOut,
-        Optional<I8>:$WgtFactorInOperand,
-        DefaultValuedAttr<I8Attr, "0">:$WgtFactorIn
-    );
-
-    let extraClassDeclaration = [{
-        uint8_t getOpcode() { return VTA_OPCODE_GEMM; }
-        bool getResetReg() { return true; }
-    }];
-
-    let results = (outs);
-
-    let assemblyFormat = [{
-        `uop` ($UopBgn^):($UopBgnOperand)? `to` ($UopEnd^):($UopEndOperand)? `,`
-        `iter` ($IterOut^):($IterOutOperand)? `x` ($IterIn^):($IterInOperand)? `,`
-        `dst` ($DstFactorOut^):($DstFactorOutOperand)? `,` ($DstFactorIn^):($DstFactorInOperand)?
-        (`src_factor_out` $SrcFactorOutOperand^)?
-        (`src_factor_in` $SrcFactorInOperand^)?
-        (`wgt_factor_out` $WgtFactorOutOperand^)?
-        (`wgt_factor_in` $WgtFactorInOperand^)?
-        attr-dict
-    }];
-
-    let hasVerifier = 1;
-}
-
-// GEMM ACCUMULATE
-def GemmNoResetOp : VTA_Gemm_Op<"gemm", [AttrSizedOperandSegments]> {
-    let arguments = (ins
-        DefaultValuedAttr<I1Attr, "false">:$PopPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PopNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushNextDep,
+        UnitAttr:$pop_load,
+        UnitAttr:$push_load,
+        UnitAttr:$pop_store,
+        UnitAttr:$push_store,
 
         Optional<I8>:$UopBgnOperand,
         OptionalAttr<I8Attr>:$UopBgn,
@@ -638,51 +421,114 @@ def GemmNoResetOp : VTA_Gemm_Op<"gemm", [AttrSizedOperandSegments]> {
     let extraClassDeclaration = [{
         uint8_t getOpcode() { return VTA_OPCODE_GEMM; }
         bool getResetReg() { return false; }
+
+        bool getPopPrevDep()  { return getPopLoad(); }
+        bool getPushPrevDep() { return getPushLoad(); }
+        bool getPopNextDep()  { return getPopStore(); }
+        bool getPushNextDep() { return getPushStore(); }
     }];
 
     let results = (outs);
 
     let assemblyFormat = [{
-        `uop` ($UopBgn^):($UopBgnOperand)? `to` ($UopEnd^):($UopEndOperand)? `,`
-        `iter` ($IterOut^):($IterOutOperand)? `x` ($IterIn^):($IterInOperand)? `,`
-        `dst` ($DstFactorOut^):($DstFactorOutOperand)? `,` ($DstFactorIn^):($DstFactorInOperand)? `,`
-        `src` ($SrcFactorOut^):($SrcFactorOutOperand)? `,` ($SrcFactorIn^):($SrcFactorInOperand)? `,`
-        `wgt` ($WgtFactorOut^):($WgtFactorOutOperand)? `,` ($WgtFactorIn^):($WgtFactorInOperand)?
+        `uop` `(` ($UopBgn^):($UopBgnOperand)? `,` ($UopEnd^):($UopEndOperand)? `)`
+        `iter` `(` ($IterOut^):($IterOutOperand)? `,` ($IterIn^):($IterInOperand)? `)`
+        `acc` `(` ($DstFactorOut^):($DstFactorOutOperand)? `,` ($DstFactorIn^):($DstFactorInOperand)? `)`
+        `inp` `(` ($SrcFactorOut^):($SrcFactorOutOperand)? `,` ($SrcFactorIn^):($SrcFactorInOperand)? `)`
+        `wgt` `(` ($WgtFactorOut^):($WgtFactorOutOperand)? `,` ($WgtFactorIn^):($WgtFactorInOperand)? `)`
         attr-dict
     }];
 
     let hasVerifier = 1;
 }
 
-// GEMM NO-OP
-def GemmNoOp : VTA_Gemm_Op<"gemm_NoOp"> {
+// GEMM RESET:  zeroes the ACC rows the uops point at.
+// vta.comp.rst uop(<x|%>, <x|%>) iter(<x|%>, <x|%>) [acc(<n>, <n>)] {pop_load, push_load, pop_store, push_store}
+// acc steps are literal only (no SSA), absent = 0, 0. Src/wgt factors are fixed to 0, ResetReg to true.
+def CompRstOp : VTA_Gemm_Op<"comp.rst", [AttrSizedOperandSegments]> {
     let arguments = (ins
-        DefaultValuedAttr<I1Attr, "false">:$PopPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PopNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushPrevDep,
-        DefaultValuedAttr<I1Attr, "false">:$PushNextDep,
-        DefaultValuedAttr<I1Attr, "false">:$ResetReg,
+        UnitAttr:$pop_load,
+        UnitAttr:$push_load,
+        UnitAttr:$pop_store,
+        UnitAttr:$push_store,
 
-        DefaultValuedAttr<I8Attr, "0">:$UopBgn,
-        DefaultValuedAttr<I8Attr, "0">:$UopEnd,
-        DefaultValuedAttr<I16Attr, "1">:$IterOut,
-        DefaultValuedAttr<I16Attr, "1">:$IterIn,
-        DefaultValuedAttr<I8Attr, "0">:$DstFactorOut,
-        DefaultValuedAttr<I8Attr, "0">:$DstFactorIn,
-        DefaultValuedAttr<I8Attr, "0">:$SrcFactorOut,
-        DefaultValuedAttr<I8Attr, "0">:$SrcFactorIn,
-        DefaultValuedAttr<I8Attr, "0">:$WgtFactorOut,
-        DefaultValuedAttr<I8Attr, "0">:$WgtFactorIn
+        Optional<I8>:$UopBgnOperand,
+        OptionalAttr<I8Attr>:$UopBgn,
+        Optional<I8>:$UopEndOperand,
+        OptionalAttr<I8Attr>:$UopEnd,
+        Optional<I16>:$IterOutOperand,
+        OptionalAttr<I16Attr>:$IterOut,
+        Optional<I16>:$IterInOperand,
+        OptionalAttr<I16Attr>:$IterIn,
+        OptionalAttr<I8Attr>:$DstFactorOut,
+        OptionalAttr<I8Attr>:$DstFactorIn
     );
 
     let extraClassDeclaration = [{
         uint8_t getOpcode() { return VTA_OPCODE_GEMM; }
+        bool getResetReg() { return true; }
+
+        bool getPopPrevDep()  { return getPopLoad(); }
+        bool getPushPrevDep() { return getPushLoad(); }
+        bool getPopNextDep()  { return getPopStore(); }
+        bool getPushNextDep() { return getPushStore(); }
+
+        llvm::Optional<uint8_t> getSrcFactorOut() { return uint8_t(0); }
+        llvm::Optional<uint8_t> getSrcFactorIn()  { return uint8_t(0); }
+        llvm::Optional<uint8_t> getWgtFactorOut() { return uint8_t(0); }
+        llvm::Optional<uint8_t> getWgtFactorIn()  { return uint8_t(0); }
+    }];
+
+    let results = (outs);
+
+    let assemblyFormat = [{
+        `uop` `(` ($UopBgn^):($UopBgnOperand)? `,` ($UopEnd^):($UopEndOperand)? `)`
+        `iter` `(` ($IterOut^):($IterOutOperand)? `,` ($IterIn^):($IterInOperand)? `)`
+        (`acc` `(` $DstFactorOut^ `,` $DstFactorIn `)`)?
+        attr-dict
+    }];
+
+    let hasVerifier = 1;
+}
+
+// COMPUTE NO-OP:  only passes a token on the compute module.
+// vta.comp.nop {pop_load, push_load, pop_store, push_store}
+// Encoded as a GEMM with an empty uop range. Every field is fixed.
+def CompNopOp : VTA_Gemm_Op<"comp.nop"> {
+    let arguments = (ins
+        UnitAttr:$pop_load,
+        UnitAttr:$push_load,
+        UnitAttr:$pop_store,
+        UnitAttr:$push_store
+    );
+
+    let extraClassDeclaration = [{
+        uint8_t getOpcode() { return VTA_OPCODE_GEMM; }
+        bool getResetReg() { return false; }
+
+        bool getPopPrevDep()  { return getPopLoad(); }
+        bool getPushPrevDep() { return getPushLoad(); }
+        bool getPopNextDep()  { return getPopStore(); }
+        bool getPushNextDep() { return getPushStore(); }
+
+        llvm::Optional<uint8_t>  getUopBgn()       { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getUopEnd()       { return uint8_t(0); }
+        llvm::Optional<uint16_t> getIterOut()      { return uint16_t(1); }
+        llvm::Optional<uint16_t> getIterIn()       { return uint16_t(1); }
+        llvm::Optional<uint8_t>  getDstFactorOut() { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getDstFactorIn()  { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getSrcFactorOut() { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getSrcFactorIn()  { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getWgtFactorOut() { return uint8_t(0); }
+        llvm::Optional<uint8_t>  getWgtFactorIn()  { return uint8_t(0); }
     }];
 
     let results = (outs);
     let assemblyFormat = "attr-dict";
     let hasVerifier = 1;
 }
+
+
 
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -3,7 +3,7 @@
 
 module {
   vta.func @no_flags() {
-    vta.load_INP sram 0, dram 0, size 1 x 1, stride 1, pad 0, 0, 0, 0
+    vta.load.mov to(inp) sram(0) dram(0) y(1) x(1, 1)
     vta.finish
   }
 }

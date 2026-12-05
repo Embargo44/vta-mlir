@@ -4,7 +4,7 @@
 
 module {
   vta.func @test() {
-  vta.store_OUT dram 0, size 1 {SramBase = 65535 : i16}
-  vta.finish
-}
+    vta.store.mov sram(65535) dram(0) x(1)
+    vta.finish
+  }
 }

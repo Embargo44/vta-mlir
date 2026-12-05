@@ -22,6 +22,7 @@ target_link_libraries(vta-translate
   MLIRTranslateLib
   MLIRSupport
   MLIRTransforms
+  
   )
 
 mlir_check_link_libraries(vta-translate)

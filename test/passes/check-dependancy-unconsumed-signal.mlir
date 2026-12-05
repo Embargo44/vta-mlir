@@ -3,7 +3,7 @@
 
 module {
   vta.func @unconsumed_signal() {
-    vta.load_INP sram 0, dram 0, size 1 x 1, stride 1, pad 0, 0, 0, 0 {PushNextDep = true}
+    vta.load.mov to(inp) sram(0) dram(0) y(1) x(1, 1) {push_comp}
     vta.finish
   }
 }

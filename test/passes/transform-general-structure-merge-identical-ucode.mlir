@@ -8,6 +8,6 @@ module {
   }
 }
 // CHECK: vta.ucode
-// CHECK-NEXT: vta.load
+// CHECK-NEXT: vta.load.mov to(uop)
 // CHECK-NOT: vta.ucode
 // CHECK: vta.finish

@@ -4,7 +4,7 @@
 
 module {
   vta.func @test() {
-  vta.load_UOP sram 65535, dram 0, size 1 x 1, stride 1
-  vta.finish
-}
+    vta.load.mov to(acc8) sram(65535) dram(0) y(1) x(1, 1)
+    vta.finish
+  }
 }

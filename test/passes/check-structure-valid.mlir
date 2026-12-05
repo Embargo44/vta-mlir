@@ -3,10 +3,10 @@
 module {
   vta.func @valid() {
     vta.ucode {Records = [[0, 0, 0]]}
-    vta.load_INP sram 0, dram 0, size 1 x 1, stride 1, pad 0, 0, 0, 0
+    vta.load.mov to(inp) sram(0) dram(0) y(1) x(1, 1)
     vta.finish
   }
 }
 // CHECK: vta.func @valid
-// CHECK: vta.load_INP
+// CHECK: vta.load.mov to(inp)
 // CHECK: vta.finish

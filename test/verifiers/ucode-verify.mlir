@@ -4,7 +4,7 @@
 
 module {
   vta.func @test() {
-  vta.ucode {Records = []}
-  vta.finish
-}
+    vta.ucode {Records = []}
+    vta.finish
+  }
 }

@@ -16,9 +16,13 @@ namespace vta {
 //  - vta-translate/vta-translate.cpp (via pm.addPass before translation)
 std::unique_ptr<::mlir::Pass> createCheckStructurePass();
 std::unique_ptr<::mlir::Pass> createTransformUcodeToLoadOpPass();
-std::unique_ptr<::mlir::Pass> createTransformGeneralStructurePass();
+
 std::unique_ptr<::mlir::Pass> createCheckDependancyPass();
-std::unique_ptr<::mlir::Pass> createCheckUcodePass();
+std::unique_ptr<::mlir::Pass> createCheckUcodePass()
+;
+std::unique_ptr<::mlir::Pass> createTransformCollectUcodePass();
+std::unique_ptr<::mlir::Pass> createTransformLowerMatmulKernelPass();
+std::unique_ptr<::mlir::Pass> createTransformLowerMatmulPass();
 
 
 } // namespace vta

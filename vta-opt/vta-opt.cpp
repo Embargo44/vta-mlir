@@ -43,9 +43,14 @@ int main(int argc, char **argv) {
   mlir::registerPass([]() -> std::unique_ptr<mlir::Pass> { 
       return mlir::vta::createCheckDependancyPass();  });  
 
-      
   mlir::registerPass([]() -> std::unique_ptr<mlir::Pass> {
-      return mlir::vta::createTransformGeneralStructurePass();  }); 
+      return mlir::vta::createTransformCollectUcodePass(); });
+
+  mlir::registerPass([]() -> std::unique_ptr<mlir::Pass> {
+      return mlir::vta::createTransformLowerMatmulKernelPass(); });    
+
+ mlir::registerPass([]() -> std::unique_ptr<mlir::Pass> {
+      return mlir::vta::createTransformLowerMatmulPass(); });    
 
  mlir::registerCanonicalizerPass();
 

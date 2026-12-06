@@ -25,9 +25,11 @@
 #define VTA_LOG_WGT_BUFF_SIZE 18
 #define VTA_LOG_WGT_WIDTH     3
 
+
 //OUT buffer depth. Not defined by TVM's hw_spec_const.h.
+//Same pattern as TVM's ACC/INP/WGT depths: SIZE - BATCH - BLOCK_OUT - WIDTH + 3 (= 11 -> 2048 rows).
 #define VTA_LOG_OUT_BUFF_DEPTH \
-    (VTA_LOG_OUT_BUFF_SIZE - VTA_LOG_OUT_WIDTH + 3)
+    (VTA_LOG_OUT_BUFF_SIZE - VTA_LOG_BATCH - VTA_LOG_BLOCK_OUT - VTA_LOG_OUT_WIDTH + 3)
 
 
 

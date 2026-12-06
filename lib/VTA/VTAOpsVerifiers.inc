@@ -115,6 +115,9 @@ LogicalResult LoadMovOp::verify() {
     //Verifier so all the values are arith.constant
     if (failed(verifyConstantOperands(getOperation()))) return failure();
 
+    // Fields are read through the interface, so SSA operands work again once reconnected.
+    auto iface = cast<LoadOpInterface>(getOperation());
+
     int64_t yPad0 = getYPad0().value_or(0);
     int64_t yPad1 = getYPad1().value_or(0);
     int64_t xPad0 = getXPad0().value_or(0);
@@ -129,9 +132,9 @@ LogicalResult LoadMovOp::verify() {
     if (xPad1 > 15)
         return emitOpError("pad_rgt must be 0-15");
 
-    int64_t ySize   = getFieldValue(getYSizeOperand(), getYSize());
-    int64_t xSize   = getFieldValue(getXSizeOperand(), getXSize());
-    int64_t xStride = getFieldValue(getXStrideOperand(), getXStride());
+    int64_t ySize   = getFieldValue(iface.getYSizeOperand(), iface.getYSize());
+    int64_t xSize   = getFieldValue(iface.getXSizeOperand(), iface.getXSize());
+    int64_t xStride = getFieldValue(iface.getXStrideOperand(), iface.getXStride());
 
     // Buffer bounds: SramBase + total elements must fit the SRAM depth.
     int64_t extent = (ySize + yPad0 + yPad1) * (xSize + xPad0 + xPad1);
@@ -144,7 +147,7 @@ LogicalResult LoadMovOp::verify() {
         case 5: depth = 1 << VTA_LOG_ACC_BUFF_DEPTH; break;   // acc8 (also lands in ACC)
         default: return success();
     }
-    if (getFieldValue(getSramBaseOperand(), getSramBase()) + extent > depth)
+    if (getFieldValue(iface.getSramBaseOperand(), iface.getSramBase()) + extent > depth)
         return emitOpError("load exceeds SRAM buffer bounds");
 
     // Warnings only.
@@ -172,14 +175,17 @@ LogicalResult StoreMovOp::verify() {
     //Verifier so all the values are arith.constant
     if (failed(verifyConstantOperands(getOperation()))) return failure();
 
+    // Fields are read through the interface, so SSA operands work again once reconnected.
+    auto iface = cast<StoreOpInterface>(getOperation());
+
     int64_t ySize   = getYSize().value_or(1);      // literal only, default 1
-    int64_t xSize   = getFieldValue(getXSizeOperand(), getXSize());
+    int64_t xSize   = getFieldValue(iface.getXSizeOperand(), iface.getXSize());
     int64_t xStride = getXStride().value_or(1);    // literal only, default 1
 
     // Buffer bounds on the OUT buffer.
     int64_t extent = ySize * xSize;
     int64_t depth = 1 << VTA_LOG_OUT_BUFF_DEPTH;
-    if (getFieldValue(getSramBaseOperand(), getSramBase()) + extent > depth)
+    if (getFieldValue(iface.getSramBaseOperand(), iface.getSramBase()) + extent > depth)
         return emitOpError("store exceeds SRAM buffer bounds");
 
     // Warnings only.
@@ -207,10 +213,13 @@ LogicalResult CompMinOp::verify() {
     //Verifier so all the values are arith.constant
     if (failed(verifyConstantOperands(getOperation()))) return failure();
 
-    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
-    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
-    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
-    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+    // Fields are read through the interface, so SSA operands work again once reconnected.
+    auto iface = cast<AluOpInterface>(getOperation());
+
+    int64_t uopBgn  = getFieldValue(iface.getUopBgnOperand(), iface.getUopBgn());
+    int64_t uopEnd  = getFieldValue(iface.getUopEndOperand(), iface.getUopEnd());
+    int64_t iterOut = getFieldValue(iface.getIterOutOperand(), iface.getIterOut());
+    int64_t iterIn  = getFieldValue(iface.getIterInOperand(), iface.getIterIn());
 
     if (uopBgn > 127)
         return emitOpError("uop begin must be 0-127");
@@ -220,13 +229,13 @@ LogicalResult CompMinOp::verify() {
         return emitOpError("iter out must be 1-16383");
     if (iterIn < 1 || iterIn > 16383)
         return emitOpError("iter in must be 1-16383");
-    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+    if (getFieldValue(iface.getDstFactorOutOperand(), iface.getDstFactorOut()) > 127)
         return emitOpError("dst factor out must be 0-127");
-    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+    if (getFieldValue(iface.getDstFactorInOperand(), iface.getDstFactorIn()) > 127)
         return emitOpError("dst factor in must be 0-127");
-    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+    if (getFieldValue(iface.getSrcFactorOutOperand(), iface.getSrcFactorOut()) > 127)
         return emitOpError("src factor out must be 0-127");
-    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+    if (getFieldValue(iface.getSrcFactorInOperand(), iface.getSrcFactorIn()) > 127)
         return emitOpError("src factor in must be 0-127");
 
     return success();
@@ -238,10 +247,13 @@ LogicalResult CompMaxOp::verify() {
     //Verifier so all the values are arith.constant
     if (failed(verifyConstantOperands(getOperation()))) return failure();
 
-    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
-    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
-    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
-    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+    // Fields are read through the interface, so SSA operands work again once reconnected.
+    auto iface = cast<AluOpInterface>(getOperation());
+
+    int64_t uopBgn  = getFieldValue(iface.getUopBgnOperand(), iface.getUopBgn());
+    int64_t uopEnd  = getFieldValue(iface.getUopEndOperand(), iface.getUopEnd());
+    int64_t iterOut = getFieldValue(iface.getIterOutOperand(), iface.getIterOut());
+    int64_t iterIn  = getFieldValue(iface.getIterInOperand(), iface.getIterIn());
 
     if (uopBgn > 127)
         return emitOpError("uop begin must be 0-127");
@@ -251,13 +263,13 @@ LogicalResult CompMaxOp::verify() {
         return emitOpError("iter out must be 1-16383");
     if (iterIn < 1 || iterIn > 16383)
         return emitOpError("iter in must be 1-16383");
-    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+    if (getFieldValue(iface.getDstFactorOutOperand(), iface.getDstFactorOut()) > 127)
         return emitOpError("dst factor out must be 0-127");
-    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+    if (getFieldValue(iface.getDstFactorInOperand(), iface.getDstFactorIn()) > 127)
         return emitOpError("dst factor in must be 0-127");
-    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+    if (getFieldValue(iface.getSrcFactorOutOperand(), iface.getSrcFactorOut()) > 127)
         return emitOpError("src factor out must be 0-127");
-    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+    if (getFieldValue(iface.getSrcFactorInOperand(), iface.getSrcFactorIn()) > 127)
         return emitOpError("src factor in must be 0-127");
 
     return success();
@@ -269,10 +281,13 @@ LogicalResult CompAddOp::verify() {
     //Verifier so all the values are arith.constant
     if (failed(verifyConstantOperands(getOperation()))) return failure();
 
-    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
-    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
-    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
-    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+    // Fields are read through the interface, so SSA operands work again once reconnected.
+    auto iface = cast<AluOpInterface>(getOperation());
+
+    int64_t uopBgn  = getFieldValue(iface.getUopBgnOperand(), iface.getUopBgn());
+    int64_t uopEnd  = getFieldValue(iface.getUopEndOperand(), iface.getUopEnd());
+    int64_t iterOut = getFieldValue(iface.getIterOutOperand(), iface.getIterOut());
+    int64_t iterIn  = getFieldValue(iface.getIterInOperand(), iface.getIterIn());
 
     if (uopBgn > 127)
         return emitOpError("uop begin must be 0-127");
@@ -282,13 +297,13 @@ LogicalResult CompAddOp::verify() {
         return emitOpError("iter out must be 1-16383");
     if (iterIn < 1 || iterIn > 16383)
         return emitOpError("iter in must be 1-16383");
-    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+    if (getFieldValue(iface.getDstFactorOutOperand(), iface.getDstFactorOut()) > 127)
         return emitOpError("dst factor out must be 0-127");
-    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+    if (getFieldValue(iface.getDstFactorInOperand(), iface.getDstFactorIn()) > 127)
         return emitOpError("dst factor in must be 0-127");
-    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+    if (getFieldValue(iface.getSrcFactorOutOperand(), iface.getSrcFactorOut()) > 127)
         return emitOpError("src factor out must be 0-127");
-    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+    if (getFieldValue(iface.getSrcFactorInOperand(), iface.getSrcFactorIn()) > 127)
         return emitOpError("src factor in must be 0-127");
 
     return success();
@@ -300,10 +315,13 @@ LogicalResult CompShfOp::verify() {
     //Verifier so all the values are arith.constant
     if (failed(verifyConstantOperands(getOperation()))) return failure();
 
-    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
-    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
-    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
-    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+    // Fields are read through the interface, so SSA operands work again once reconnected.
+    auto iface = cast<AluOpInterface>(getOperation());
+
+    int64_t uopBgn  = getFieldValue(iface.getUopBgnOperand(), iface.getUopBgn());
+    int64_t uopEnd  = getFieldValue(iface.getUopEndOperand(), iface.getUopEnd());
+    int64_t iterOut = getFieldValue(iface.getIterOutOperand(), iface.getIterOut());
+    int64_t iterIn  = getFieldValue(iface.getIterInOperand(), iface.getIterIn());
 
     if (uopBgn > 127)
         return emitOpError("uop begin must be 0-127");
@@ -313,13 +331,13 @@ LogicalResult CompShfOp::verify() {
         return emitOpError("iter out must be 1-16383");
     if (iterIn < 1 || iterIn > 16383)
         return emitOpError("iter in must be 1-16383");
-    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+    if (getFieldValue(iface.getDstFactorOutOperand(), iface.getDstFactorOut()) > 127)
         return emitOpError("dst factor out must be 0-127");
-    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+    if (getFieldValue(iface.getDstFactorInOperand(), iface.getDstFactorIn()) > 127)
         return emitOpError("dst factor in must be 0-127");
-    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+    if (getFieldValue(iface.getSrcFactorOutOperand(), iface.getSrcFactorOut()) > 127)
         return emitOpError("src factor out must be 0-127");
-    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+    if (getFieldValue(iface.getSrcFactorInOperand(), iface.getSrcFactorIn()) > 127)
         return emitOpError("src factor in must be 0-127");
 
     return success();
@@ -331,10 +349,13 @@ LogicalResult CompMulOp::verify() {
     //Verifier so all the values are arith.constant
     if (failed(verifyConstantOperands(getOperation()))) return failure();
 
-    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
-    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
-    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
-    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+    // Fields are read through the interface, so SSA operands work again once reconnected.
+    auto iface = cast<AluOpInterface>(getOperation());
+
+    int64_t uopBgn  = getFieldValue(iface.getUopBgnOperand(), iface.getUopBgn());
+    int64_t uopEnd  = getFieldValue(iface.getUopEndOperand(), iface.getUopEnd());
+    int64_t iterOut = getFieldValue(iface.getIterOutOperand(), iface.getIterOut());
+    int64_t iterIn  = getFieldValue(iface.getIterInOperand(), iface.getIterIn());
 
     if (uopBgn > 127)
         return emitOpError("uop begin must be 0-127");
@@ -344,13 +365,13 @@ LogicalResult CompMulOp::verify() {
         return emitOpError("iter out must be 1-16383");
     if (iterIn < 1 || iterIn > 16383)
         return emitOpError("iter in must be 1-16383");
-    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+    if (getFieldValue(iface.getDstFactorOutOperand(), iface.getDstFactorOut()) > 127)
         return emitOpError("dst factor out must be 0-127");
-    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+    if (getFieldValue(iface.getDstFactorInOperand(), iface.getDstFactorIn()) > 127)
         return emitOpError("dst factor in must be 0-127");
-    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+    if (getFieldValue(iface.getSrcFactorOutOperand(), iface.getSrcFactorOut()) > 127)
         return emitOpError("src factor out must be 0-127");
-    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+    if (getFieldValue(iface.getSrcFactorInOperand(), iface.getSrcFactorIn()) > 127)
         return emitOpError("src factor in must be 0-127");
 
     //    if (alu.getUseImm() && alu.getAluOpcode() == 4) {
@@ -372,10 +393,13 @@ LogicalResult CompGemmOp::verify() {
     //Verifier so all the values are arith.constant
     if (failed(verifyConstantOperands(getOperation()))) return failure();
 
-    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
-    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
-    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
-    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+    // Fields are read through the interface, so SSA operands work again once reconnected.
+    auto iface = cast<GemmOpInterface>(getOperation());
+
+    int64_t uopBgn  = getFieldValue(iface.getUopBgnOperand(), iface.getUopBgn());
+    int64_t uopEnd  = getFieldValue(iface.getUopEndOperand(), iface.getUopEnd());
+    int64_t iterOut = getFieldValue(iface.getIterOutOperand(), iface.getIterOut());
+    int64_t iterIn  = getFieldValue(iface.getIterInOperand(), iface.getIterIn());
 
     if (uopBgn > 127)
         return emitOpError("uop begin must be 0-127");
@@ -385,17 +409,17 @@ LogicalResult CompGemmOp::verify() {
         return emitOpError("iter out must be 1-16383");
     if (iterIn < 1 || iterIn > 16383)
         return emitOpError("iter in must be 1-16383");
-    if (getFieldValue(getDstFactorOutOperand(), getDstFactorOut()) > 127)
+    if (getFieldValue(iface.getDstFactorOutOperand(), iface.getDstFactorOut()) > 127)
         return emitOpError("acc factor out must be 0-127");
-    if (getFieldValue(getDstFactorInOperand(), getDstFactorIn()) > 127)
+    if (getFieldValue(iface.getDstFactorInOperand(), iface.getDstFactorIn()) > 127)
         return emitOpError("acc factor in must be 0-127");
-    if (getFieldValue(getSrcFactorOutOperand(), getSrcFactorOut()) > 127)
+    if (getFieldValue(iface.getSrcFactorOutOperand(), iface.getSrcFactorOut()) > 127)
         return emitOpError("inp factor out must be 0-127");
-    if (getFieldValue(getSrcFactorInOperand(), getSrcFactorIn()) > 127)
+    if (getFieldValue(iface.getSrcFactorInOperand(), iface.getSrcFactorIn()) > 127)
         return emitOpError("inp factor in must be 0-127");
-    if (getFieldValue(getWgtFactorOutOperand(), getWgtFactorOut()) > 127)
+    if (getFieldValue(iface.getWgtFactorOutOperand(), iface.getWgtFactorOut()) > 127)
         return emitOpError("wgt factor out must be 0-127");
-    if (getFieldValue(getWgtFactorInOperand(), getWgtFactorIn()) > 127)
+    if (getFieldValue(iface.getWgtFactorInOperand(), iface.getWgtFactorIn()) > 127)
         return emitOpError("wgt factor in must be 0-127");
 
     return success();
@@ -407,10 +431,13 @@ LogicalResult CompRstOp::verify() {
     //Verifier so all the values are arith.constant
     if (failed(verifyConstantOperands(getOperation()))) return failure();
 
-    int64_t uopBgn  = getFieldValue(getUopBgnOperand(), getUopBgn());
-    int64_t uopEnd  = getFieldValue(getUopEndOperand(), getUopEnd());
-    int64_t iterOut = getFieldValue(getIterOutOperand(), getIterOut());
-    int64_t iterIn  = getFieldValue(getIterInOperand(), getIterIn());
+    // Fields are read through the interface, so SSA operands work again once reconnected.
+    auto iface = cast<GemmOpInterface>(getOperation());
+
+    int64_t uopBgn  = getFieldValue(iface.getUopBgnOperand(), iface.getUopBgn());
+    int64_t uopEnd  = getFieldValue(iface.getUopEndOperand(), iface.getUopEnd());
+    int64_t iterOut = getFieldValue(iface.getIterOutOperand(), iface.getIterOut());
+    int64_t iterIn  = getFieldValue(iface.getIterInOperand(), iface.getIterIn());
 
     if (uopBgn > 127)
         return emitOpError("uop begin must be 0-127");
@@ -437,10 +464,55 @@ LogicalResult CompNopOp::verify() {
 
 
 
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//                                HIGH LEVEL CUSTOM OPS Verfifiers
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+LogicalResult MatmulKernelOp::verify() {
+    int64_t m  = getM();
+    int64_t ka = getKA();
+    int64_t kb = getKB();
+    int64_t n  = getN();
+
+    if (m < 1 || m > 16)
+        return emitOpError("M must be 1-16");
+    if (ka < 1 || ka > 16)
+        return emitOpError("K must be 1-16");
+    if (n < 1 || n > 16)
+        return emitOpError("N must be 1-16");
+    if (ka != kb)
+        return emitOpError("K of a and K of b must match");
+
+    // M consecutive INP rows, one WGT tile, M consecutive ACC rows.
+    if (getARow() + m > (1 << VTA_LOG_INP_BUFF_DEPTH))
+        return emitOpError("rows of a exceed the INP buffer");
+    if (getBTile() >= (1 << VTA_LOG_WGT_BUFF_DEPTH))
+        return emitOpError("tile of b exceeds the WGT buffer");
+    if (getCRow() + m > (1 << VTA_LOG_ACC_BUFF_DEPTH))
+        return emitOpError("rows of c exceed the ACC buffer");
+
+    return success();
+}
 
 
+//===============================================================================//
+// MatmulOp: sizes at least 1, shared dimension matches, all of A, B and C fit in SRAM at once.
+LogicalResult MatmulOp::verify() {
+    int64_t m = getM(), ka = getKA(), kb = getKB(), n = getN();
+    if (m < 1 || ka < 1 || n < 1)
+        return emitOpError("sizes must be at least 1");
+    if (ka != kb)
+        return emitOpError("a has ") << ka << " columns but b has " << kb << " rows";
 
-
+    int64_t mBlocks = (m + 15) / 16, kBlocks = (ka + 15) / 16, nBlocks = (n + 15) / 16;
+    if (kBlocks * mBlocks * 16 > (1LL << VTA_LOG_INP_BUFF_DEPTH))
+        return emitOpError("a does not fit in INP SRAM");
+    if (kBlocks * nBlocks > (1LL << VTA_LOG_WGT_BUFF_DEPTH))
+        return emitOpError("b does not fit in WGT SRAM");
+    if (nBlocks * mBlocks * 16 > (1LL << VTA_LOG_ACC_BUFF_DEPTH))
+        return emitOpError("c does not fit in ACC SRAM");
+    return success();
+}
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //                                 Old OP VERIFIERS

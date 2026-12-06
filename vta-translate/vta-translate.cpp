@@ -69,12 +69,17 @@ static LogicalResult translateVTAtoBit(Operation *op, llvm::raw_ostream &output)
     //Pass pipeline. Order matters
     mlir::PassManager pm(module.getContext());
 
-    //pm.addPass(vta::createTransformGeneralStructurePass());;
-    pm.addPass(mlir::createCanonicalizerPass());
     
+    pm.addPass(mlir::createCanonicalizerPass());
+
+    pm.addPass(vta::createTransformLowerMatmulPass());
+    pm.addPass(vta::createTransformLowerMatmulKernelPass())
+    ;
+    pm.addPass(vta::createTransformCollectUcodePass());
+
     pm.addPass(vta::createCheckStructurePass());
     pm.addPass(vta::createTransformUcodeToLoadOpPass());
-    //pm.addPass(vta::createCheckUcodePass());
+    
     pm.addPass(vta::createCheckDependancyPass());
     if (mlir::failed(pm.run(module)))
         return failure();

@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
     int rc = VTADeviceRun(dev, insn_phy, insn_count, VTA_MAX_CYCLES);
     
     size_t out_byte_offset = 16384 * VTA_OUT_ELEM_BYTES;
-    std::vector<uint8_t> output(64);
+    std::vector<uint8_t> output(1024);
     VTAMemCopyToHost(output.data(), (uint8_t *)region + out_byte_offset, output.size());
 
     std::printf("VTADeviceRun returned %d\n", rc);

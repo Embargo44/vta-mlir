@@ -105,7 +105,9 @@ def UcodeOp : VTA_Op<"ucode"> {
 ////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // Syntax overview (cosmetic layer over the same interfaces):
-//   <x|%>  = literal or arith.constant SSA value.   <n> = literal only.   [ ... ] = optional.
+//   <n> = literal number.   [ ... ] = optional.
+//   Arith/SSA operands are disconnected from the ops for now (literal only). The interfaces
+//   (get...Operand) and the getFieldValue helpers still support them, for reconnecting later.
 //   Fields that make no sense for an op are not attributes: their interface getter returns a fixed value.
 //   Flags are unit attributes in { }: present = set, absent = clear.
 
@@ -126,25 +128,20 @@ def VTA_BufId : I32EnumAttr<"BufId", "VTA on-chip buffer", [
 //======================================================================================================================
 
 // LOAD MOV:  DRAM -> SRAM
-// vta.load.mov to(bufid) sram(<x|%>) dram(<x|%>) y(<x|%>) x(<x|%>, <x|%>) [pad_top(<n>)] [pad_bot(<n>)] [pad_lft(<n>)] [pad_rgt(<n>)] {pop_comp, push_comp}
+// vta.load.mov to(bufid) sram(<n>) dram(<n>) y(<n>) x(<n>, <n>) [pad_top(<n>)] [pad_bot(<n>)] [pad_lft(<n>)] [pad_rgt(<n>)] {pop_comp, push_comp}
 // Pads are literal only (no SSA), absent = 0.
 // Flags map to the next-bits (pop_comp = PopNextDep, push_comp = PushNextDep), also for uop/acc32/acc8.
-def LoadMovOp : VTA_Load_Op<"load.mov", [AttrSizedOperandSegments]> {
+def LoadMovOp : VTA_Load_Op<"load.mov"> {
     let arguments = (ins
         VTA_BufId:$to,
         UnitAttr:$pop_comp,
         UnitAttr:$push_comp,
 
-        Optional<I16>:$SramBaseOperand,
-        OptionalAttr<I16Attr>:$SramBase,
-        Optional<I32>:$DramBaseOperand,
-        OptionalAttr<I32Attr>:$DramBase,
-        Optional<I16>:$YSizeOperand,
-        OptionalAttr<I16Attr>:$YSize,
-        Optional<I16>:$XSizeOperand,
-        OptionalAttr<I16Attr>:$XSize,
-        Optional<I16>:$XStrideOperand,
-        OptionalAttr<I16Attr>:$XStride,
+        I16Attr:$SramBase,
+        I32Attr:$DramBase,
+        I16Attr:$YSize,
+        I16Attr:$XSize,
+        I16Attr:$XStride,
         OptionalAttr<I8Attr>:$YPad0,
         OptionalAttr<I8Attr>:$YPad1,
         OptionalAttr<I8Attr>:$XPad0,
@@ -165,10 +162,10 @@ def LoadMovOp : VTA_Load_Op<"load.mov", [AttrSizedOperandSegments]> {
 
     let assemblyFormat = [{
         `to` `(` $to `)`
-        `sram` `(` ($SramBase^):($SramBaseOperand)? `)`
-        `dram` `(` ($DramBase^):($DramBaseOperand)? `)`
-        `y` `(` ($YSize^):($YSizeOperand)? `)`
-        `x` `(` ($XSize^):($XSizeOperand)? `,` ($XStride^):($XStrideOperand)? `)`
+        `sram` `(` $SramBase `)`
+        `dram` `(` $DramBase `)`
+        `y` `(` $YSize `)`
+        `x` `(` $XSize `,` $XStride `)`
         (`pad_top` `(` $YPad0^ `)`)?
         (`pad_bot` `(` $YPad1^ `)`)?
         (`pad_lft` `(` $XPad0^ `)`)?
@@ -219,21 +216,18 @@ def LoadNopOp : VTA_Load_Op<"load.nop"> {
 //======================================================================================================================
 
 // STORE MOV:  ACC rows -> DRAM, truncated to int8.
-// vta.store.mov sram(<x|%>) dram(<x|%>) [y(<n>)] x(<x|%> [, <n>]) {pop_comp, push_comp}
+// vta.store.mov sram(<n>) dram(<n>) [y(<n>)] x(<n> [, <n>]) {pop_comp, push_comp}
 // y and the stride are literal only (no SSA), absent = 1.
 // Memory type (4 = OUT) and pads (0) are fixed.
-def StoreMovOp : VTA_Store_Op<"store.mov", [AttrSizedOperandSegments]> {
+def StoreMovOp : VTA_Store_Op<"store.mov"> {
     let arguments = (ins
         UnitAttr:$pop_comp,
         UnitAttr:$push_comp,
 
-        Optional<I16>:$SramBaseOperand,
-        OptionalAttr<I16Attr>:$SramBase,
-        Optional<I32>:$DramBaseOperand,
-        OptionalAttr<I32Attr>:$DramBase,
+        I16Attr:$SramBase,
+        I32Attr:$DramBase,
         OptionalAttr<I16Attr>:$StoreYSize,
-        Optional<I16>:$XSizeOperand,
-        OptionalAttr<I16Attr>:$XSize,
+        I16Attr:$XSize,
         OptionalAttr<I16Attr>:$StoreXStride
     );
 
@@ -259,10 +253,10 @@ def StoreMovOp : VTA_Store_Op<"store.mov", [AttrSizedOperandSegments]> {
     let results = (outs);
 
     let assemblyFormat = [{
-        `sram` `(` ($SramBase^):($SramBaseOperand)? `)`
-        `dram` `(` ($DramBase^):($DramBaseOperand)? `)`
+        `sram` `(` $SramBase `)`
+        `dram` `(` $DramBase `)`
         (`y` `(` $StoreYSize^ `)`)?
-        `x` `(` ($XSize^):($XSizeOperand)? (`,` $StoreXStride^)? `)`
+        `x` `(` $XSize (`,` $StoreXStride^)? `)`
         attr-dict
     }];
 
@@ -308,43 +302,34 @@ def StoreNopOp : VTA_Store_Op<"store.nop"> {
 // ALU OPERATIONS
 //======================================================================================================================
 
-// vta.comp.<min|max|add|shf|mul> uop(<x|%>, <x|%>) iter(<x|%>, <x|%>) dst(<x|%>, <x|%>) src(<x|%>, <x|%>) [imm(%v)] {pop_load, push_load, pop_store, push_store}
-// imm is SSA only (arith.constant), no literal. Present = immediate mode, absent = register mode.
+// vta.comp.<min|max|add|shf|mul> uop(<n>, <n>) iter(<n>, <n>) dst(<n>, <n>) src(<n>, <n>) [imm(<n>)] {pop_load, push_load, pop_store, push_store}
+// imm is a literal. Present = immediate mode, absent = register mode.
 // ResetReg is fixed to false (reset is vta.comp.rst).
 // Flags: pop_load/push_load = Pop/PushPrevDep, pop_store/push_store = Pop/PushNextDep.
-class VTA_CompAluBase<string mnemonic, string aluOpcode> : VTA_Alu_Op<mnemonic, [AttrSizedOperandSegments]> {
+class VTA_CompAluBase<string mnemonic, string aluOpcode> : VTA_Alu_Op<mnemonic> {
     let arguments = (ins
         UnitAttr:$pop_load,
         UnitAttr:$push_load,
         UnitAttr:$pop_store,
         UnitAttr:$push_store,
 
-        Optional<I8>:$UopBgnOperand,
-        OptionalAttr<I8Attr>:$UopBgn,
-        Optional<I8>:$UopEndOperand,
-        OptionalAttr<I8Attr>:$UopEnd,
-        Optional<I16>:$IterOutOperand,
-        OptionalAttr<I16Attr>:$IterOut,
-        Optional<I16>:$IterInOperand,
-        OptionalAttr<I16Attr>:$IterIn,
-        Optional<I8>:$DstFactorOutOperand,
-        OptionalAttr<I8Attr>:$DstFactorOut,
-        Optional<I8>:$DstFactorInOperand,
-        OptionalAttr<I8Attr>:$DstFactorIn,
-        Optional<I8>:$SrcFactorOutOperand,
-        OptionalAttr<I8Attr>:$SrcFactorOut,
-        Optional<I8>:$SrcFactorInOperand,
-        OptionalAttr<I8Attr>:$SrcFactorIn,
-        Optional<I16>:$ImmOperand
+        I8Attr:$UopBgn,
+        I8Attr:$UopEnd,
+        I16Attr:$IterOut,
+        I16Attr:$IterIn,
+        I8Attr:$DstFactorOut,
+        I8Attr:$DstFactorIn,
+        I8Attr:$SrcFactorOut,
+        I8Attr:$SrcFactorIn,
+        OptionalAttr<I16Attr>:$Imm
     );
 
     let extraClassDeclaration = [{
         uint8_t getOpcode() { return VTA_OPCODE_ALU; }
         bool getResetReg() { return false; }
 
-        // Immediate mode = imm operand present. The literal Imm is fixed to 0 (unused).
-        bool getUseImm() { return static_cast<bool>(getImmOperand()); }
-        llvm::Optional<uint16_t> getImm() { return uint16_t(0); }
+        // Immediate mode = imm(...) present.
+        bool getUseImm() { return getImm().has_value(); }
 
         bool getPopPrevDep()  { return getPopLoad(); }
         bool getPushPrevDep() { return getPushLoad(); }
@@ -355,11 +340,11 @@ class VTA_CompAluBase<string mnemonic, string aluOpcode> : VTA_Alu_Op<mnemonic, 
     let results = (outs);
 
     let assemblyFormat = [{
-        `uop` `(` ($UopBgn^):($UopBgnOperand)? `,` ($UopEnd^):($UopEndOperand)? `)`
-        `iter` `(` ($IterOut^):($IterOutOperand)? `,` ($IterIn^):($IterInOperand)? `)`
-        `dst` `(` ($DstFactorOut^):($DstFactorOutOperand)? `,` ($DstFactorIn^):($DstFactorInOperand)? `)`
-        `src` `(` ($SrcFactorOut^):($SrcFactorOutOperand)? `,` ($SrcFactorIn^):($SrcFactorInOperand)? `)`
-        (`imm` `(` $ImmOperand^ `)`)?
+        `uop` `(` $UopBgn `,` $UopEnd `)`
+        `iter` `(` $IterOut `,` $IterIn `)`
+        `dst` `(` $DstFactorOut `,` $DstFactorIn `)`
+        `src` `(` $SrcFactorOut `,` $SrcFactorIn `)`
+        (`imm` `(` $Imm^ `)`)?
         attr-dict
     }];
 
@@ -387,35 +372,25 @@ def CompMulOp : VTA_CompAluBase<"comp.mul", "4">;
 //======================================================================================================================
 
 // GEMM ACCUMULATE:  acc += inp . wgt
-// vta.comp.gemm uop(<x|%>, <x|%>) iter(<x|%>, <x|%>) acc(<x|%>, <x|%>) inp(<x|%>, <x|%>) wgt(<x|%>, <x|%>) {pop_load, push_load, pop_store, push_store}
+// vta.comp.gemm uop(<n>, <n>) iter(<n>, <n>) acc(<n>, <n>) inp(<n>, <n>) wgt(<n>, <n>) {pop_load, push_load, pop_store, push_store}
 // acc/inp/wgt = dst/src/wgt factors. ResetReg is fixed to false.
-def CompGemmOp : VTA_Gemm_Op<"comp.gemm", [AttrSizedOperandSegments]> {
+def CompGemmOp : VTA_Gemm_Op<"comp.gemm"> {
     let arguments = (ins
         UnitAttr:$pop_load,
         UnitAttr:$push_load,
         UnitAttr:$pop_store,
         UnitAttr:$push_store,
 
-        Optional<I8>:$UopBgnOperand,
-        OptionalAttr<I8Attr>:$UopBgn,
-        Optional<I8>:$UopEndOperand,
-        OptionalAttr<I8Attr>:$UopEnd,
-        Optional<I16>:$IterOutOperand,
-        OptionalAttr<I16Attr>:$IterOut,
-        Optional<I16>:$IterInOperand,
-        OptionalAttr<I16Attr>:$IterIn,
-        Optional<I8>:$DstFactorOutOperand,
-        OptionalAttr<I8Attr>:$DstFactorOut,
-        Optional<I8>:$DstFactorInOperand,
-        OptionalAttr<I8Attr>:$DstFactorIn,
-        Optional<I8>:$SrcFactorOutOperand,
-        OptionalAttr<I8Attr>:$SrcFactorOut,
-        Optional<I8>:$SrcFactorInOperand,
-        OptionalAttr<I8Attr>:$SrcFactorIn,
-        Optional<I8>:$WgtFactorOutOperand,
-        OptionalAttr<I8Attr>:$WgtFactorOut,
-        Optional<I8>:$WgtFactorInOperand,
-        OptionalAttr<I8Attr>:$WgtFactorIn
+        I8Attr:$UopBgn,
+        I8Attr:$UopEnd,
+        I16Attr:$IterOut,
+        I16Attr:$IterIn,
+        I8Attr:$DstFactorOut,
+        I8Attr:$DstFactorIn,
+        I8Attr:$SrcFactorOut,
+        I8Attr:$SrcFactorIn,
+        I8Attr:$WgtFactorOut,
+        I8Attr:$WgtFactorIn
     );
 
     let extraClassDeclaration = [{
@@ -431,11 +406,11 @@ def CompGemmOp : VTA_Gemm_Op<"comp.gemm", [AttrSizedOperandSegments]> {
     let results = (outs);
 
     let assemblyFormat = [{
-        `uop` `(` ($UopBgn^):($UopBgnOperand)? `,` ($UopEnd^):($UopEndOperand)? `)`
-        `iter` `(` ($IterOut^):($IterOutOperand)? `,` ($IterIn^):($IterInOperand)? `)`
-        `acc` `(` ($DstFactorOut^):($DstFactorOutOperand)? `,` ($DstFactorIn^):($DstFactorInOperand)? `)`
-        `inp` `(` ($SrcFactorOut^):($SrcFactorOutOperand)? `,` ($SrcFactorIn^):($SrcFactorInOperand)? `)`
-        `wgt` `(` ($WgtFactorOut^):($WgtFactorOutOperand)? `,` ($WgtFactorIn^):($WgtFactorInOperand)? `)`
+        `uop` `(` $UopBgn `,` $UopEnd `)`
+        `iter` `(` $IterOut `,` $IterIn `)`
+        `acc` `(` $DstFactorOut `,` $DstFactorIn `)`
+        `inp` `(` $SrcFactorOut `,` $SrcFactorIn `)`
+        `wgt` `(` $WgtFactorOut `,` $WgtFactorIn `)`
         attr-dict
     }];
 
@@ -443,23 +418,19 @@ def CompGemmOp : VTA_Gemm_Op<"comp.gemm", [AttrSizedOperandSegments]> {
 }
 
 // GEMM RESET:  zeroes the ACC rows the uops point at.
-// vta.comp.rst uop(<x|%>, <x|%>) iter(<x|%>, <x|%>) [acc(<n>, <n>)] {pop_load, push_load, pop_store, push_store}
+// vta.comp.rst uop(<n>, <n>) iter(<n>, <n>) [acc(<n>, <n>)] {pop_load, push_load, pop_store, push_store}
 // acc steps are literal only (no SSA), absent = 0, 0. Src/wgt factors are fixed to 0, ResetReg to true.
-def CompRstOp : VTA_Gemm_Op<"comp.rst", [AttrSizedOperandSegments]> {
+def CompRstOp : VTA_Gemm_Op<"comp.rst"> {
     let arguments = (ins
         UnitAttr:$pop_load,
         UnitAttr:$push_load,
         UnitAttr:$pop_store,
         UnitAttr:$push_store,
 
-        Optional<I8>:$UopBgnOperand,
-        OptionalAttr<I8Attr>:$UopBgn,
-        Optional<I8>:$UopEndOperand,
-        OptionalAttr<I8Attr>:$UopEnd,
-        Optional<I16>:$IterOutOperand,
-        OptionalAttr<I16Attr>:$IterOut,
-        Optional<I16>:$IterInOperand,
-        OptionalAttr<I16Attr>:$IterIn,
+        I8Attr:$UopBgn,
+        I8Attr:$UopEnd,
+        I16Attr:$IterOut,
+        I16Attr:$IterIn,
         OptionalAttr<I8Attr>:$DstFactorOut,
         OptionalAttr<I8Attr>:$DstFactorIn
     );
@@ -482,8 +453,8 @@ def CompRstOp : VTA_Gemm_Op<"comp.rst", [AttrSizedOperandSegments]> {
     let results = (outs);
 
     let assemblyFormat = [{
-        `uop` `(` ($UopBgn^):($UopBgnOperand)? `,` ($UopEnd^):($UopEndOperand)? `)`
-        `iter` `(` ($IterOut^):($IterOutOperand)? `,` ($IterIn^):($IterInOperand)? `)`
+        `uop` `(` $UopBgn `,` $UopEnd `)`
+        `iter` `(` $IterOut `,` $IterIn `)`
         (`acc` `(` $DstFactorOut^ `,` $DstFactorIn `)`)?
         attr-dict
     }];
@@ -540,13 +511,22 @@ def CompNopOp : VTA_Gemm_Op<"comp.nop"> {
 //Factory called from vta-opt/vta-opt.cpp and vta-translate/vta-translate.cpp.
 
 def CheckStructure : Pass<"vta-check-structure", "ModuleOp"> {}
+
 def CheckUcode : Pass<"vta-check-ucode", "ModuleOp"> {}
 
 def CheckDependancy : Pass<"vta-check-dependancy", "ModuleOp"> {}
 
 def TransformUcodeToLoadOp : Pass<"vta-transform-ucode-to-loadop", "ModuleOp"> {}
 
-def TransformGeneralStructure : Pass<"vta-transform-general-structure", "ModuleOp"> {}
+
+
+
+
+def TransformCollectUcode : Pass<"vta-transform-collect-ucode", "ModuleOp"> {}
+
+def TransformLowerMatmulKernel : Pass<"vta-transform-lower-matmul-kernel", "ModuleOp"> {}
+
+def TransformLowerMatmul : Pass<"vta-transform-lower-matmul", "ModuleOp"> {}
 
 
 
@@ -554,15 +534,46 @@ def TransformGeneralStructure : Pass<"vta-transform-general-structure", "ModuleO
 
 
 
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//                                HIGH LEVEL CUSTOM OPS
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+def MatmulKernelOp : VTA_Op<"matmul.kernel"> {
+    let arguments = (ins
+        I16Attr:$ARow,
+        I8Attr:$M,
+        I8Attr:$KA,
+        I16Attr:$BTile,
+        I8Attr:$KB,
+        I8Attr:$N,
+        I16Attr:$CRow
+    );
+
+    let results = (outs);
+
+    let assemblyFormat = [{
+        `a` `(` `sram` $ARow `,` $M `x` $KA `)`
+        `b` `(` `sram` $BTile `,` $KB `x` $N `)`
+        `c` `(` `sram` $CRow `)`
+        attr-dict
+    }];
+
+    let hasVerifier = 1;
+}
 
 
 
-
-
-
-
-
-
+def MatmulOp : VTA_Op<"matmul"> {
+    let arguments = (ins I32Attr:$ADram, I16Attr:$M, I16Attr:$KA, I32Attr:$BDram, I16Attr:$KB, I16Attr:$N, I32Attr:$CDram);
+    let results = (outs);
+    let assemblyFormat = [{
+        `a` `(` `dram` $ADram `,` $M `x` $KA `)`
+        `b` `(` `dram` $BDram `,` $KB `x` $N `)`
+        `out` `(` `dram` $CDram `)`
+        attr-dict
+    }];
+    let hasVerifier = 1;
+}
 
 
 

@@ -468,32 +468,32 @@ LogicalResult CompNopOp::verify() {
 //                                HIGH LEVEL CUSTOM OPS Verfifiers
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+
+
+//===============================================================================//
+// MatmulKernelOp: sizes at least 1, shared dimension matches, A, B and C fit from their base addresses,
+// and the GEMM steps / uop count fit our i8 fields.
 LogicalResult MatmulKernelOp::verify() {
-    int64_t m  = getM();
-    int64_t ka = getKA();
-    int64_t kb = getKB();
-    int64_t n  = getN();
-
-    if (m < 1 || m > 16)
-        return emitOpError("M must be 1-16");
-    if (ka < 1 || ka > 16)
-        return emitOpError("K must be 1-16");
-    if (n < 1 || n > 16)
-        return emitOpError("N must be 1-16");
+    int64_t m = getM(), ka = getKA(), kb = getKB(), n = getN();
+    if (m < 1 || ka < 1 || n < 1)
+        return emitOpError("sizes must be at least 1");
     if (ka != kb)
-        return emitOpError("K of a and K of b must match");
+        return emitOpError("a has ") << ka << " columns but b has " << kb << " rows";
 
-    // M consecutive INP rows, one WGT tile, M consecutive ACC rows.
-    if (getARow() + m > (1 << VTA_LOG_INP_BUFF_DEPTH))
-        return emitOpError("rows of a exceed the INP buffer");
-    if (getBTile() >= (1 << VTA_LOG_WGT_BUFF_DEPTH))
-        return emitOpError("tile of b exceeds the WGT buffer");
-    if (getCRow() + m > (1 << VTA_LOG_ACC_BUFF_DEPTH))
-        return emitOpError("rows of c exceed the ACC buffer");
+    int64_t mBlocks = (m + 15) / 16, kBlocks = (ka + 15) / 16, nBlocks = (n + 15) / 16;
+    if (getASram() + kBlocks * mBlocks * 16 > (1LL << VTA_LOG_INP_BUFF_DEPTH))     // INP rows
+        return emitOpError("a does not fit in INP SRAM from row ") << getASram();
+    if (getBSram() + kBlocks * nBlocks > (1LL << VTA_LOG_WGT_BUFF_DEPTH))          // WGT tiles
+        return emitOpError("b does not fit in WGT SRAM from tile ") << getBSram();
+    if (getCSram() + nBlocks * mBlocks * 16 > (1LL << VTA_LOG_ACC_BUFF_DEPTH))     // ACC rows
+        return emitOpError("c does not fit in ACC SRAM from row ") << getCSram();
 
+    if (mBlocks * 16 > 127)                                                        // inp inner step is i8
+        return emitOpError("M is ") << m << ", at most 112 (inp step " << mBlocks * 16 << " > 127)";
+    if (nBlocks > 127)                                                             // uop count and wgt inner step are i8
+        return emitOpError("N is ") << n << ", at most 2032 (" << nBlocks << " columns of blocks > 127)";
     return success();
 }
-
 
 //===============================================================================//
 // MatmulOp: sizes at least 1, shared dimension matches, all of A, B and C fit in SRAM at once.
@@ -511,6 +511,34 @@ LogicalResult MatmulOp::verify() {
         return emitOpError("b does not fit in WGT SRAM");
     if (nBlocks * mBlocks * 16 > (1LL << VTA_LOG_ACC_BUFF_DEPTH))
         return emitOpError("c does not fit in ACC SRAM");
+    return success();
+}
+
+//===============================================================================//
+// FcOp: sizes at least 1, K of x and w match, x, W and out fit in SRAM at once,
+// kernel step limits (checked here too so the error names vta.fc), shift 0-31.
+LogicalResult FcOp::verify() {
+    int64_t m = getM(), kx = getKX(), kw = getKW(), n = getN();
+    if (m < 1 || kx < 1 || n < 1)
+        return emitOpError("sizes must be at least 1");
+    if (kx != kw)
+        return emitOpError("x has ") << kx << " columns but w has " << kw;
+
+    int64_t mBlocks = (m + 15) / 16, kBlocks = (kx + 15) / 16, nBlocks = (n + 15) / 16;
+    if (kBlocks * mBlocks * 16 > (1LL << VTA_LOG_INP_BUFF_DEPTH))                  // INP rows
+        return emitOpError("x does not fit in INP SRAM");
+    if (kBlocks * nBlocks > (1LL << VTA_LOG_WGT_BUFF_DEPTH))                       // WGT tiles
+        return emitOpError("w does not fit in WGT SRAM");
+    if (nBlocks * mBlocks * 16 > (1LL << VTA_LOG_ACC_BUFF_DEPTH))                  // ACC rows
+        return emitOpError("out does not fit in ACC SRAM");
+
+    if (mBlocks * 16 > 127)                                                        // inp inner step is i8
+        return emitOpError("M is ") << m << ", at most 112 (inp step " << mBlocks * 16 << " > 127)";
+    if (nBlocks > 127)                                                             // uop count and wgt inner step are i8
+        return emitOpError("N is ") << n << ", at most 2032 (" << nBlocks << " columns of blocks > 127)";
+
+    if (getShift() && *getShift() > 31)                                            // ACC values are int32; I8Attr is unsigned, so -1 reads as 255
+        return emitOpError("shift must be 0-31");
     return success();
 }
 

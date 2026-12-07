@@ -23,6 +23,7 @@ std::unique_ptr<::mlir::Pass> createCheckUcodePass()
 std::unique_ptr<::mlir::Pass> createTransformCollectUcodePass();
 std::unique_ptr<::mlir::Pass> createTransformLowerMatmulKernelPass();
 std::unique_ptr<::mlir::Pass> createTransformLowerMatmulPass();
+std::unique_ptr<::mlir::Pass> createTransformLowerFcPass();
 
 
 } // namespace vta

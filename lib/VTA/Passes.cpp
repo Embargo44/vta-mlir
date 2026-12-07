@@ -72,16 +72,21 @@ struct TransformCollectUcodePass : public TransformCollectUcodeBase<TransformCol
     void runOnOperation() override;
 };
 
-//Turns every vta.matmul.kernel into its own local vta.ucode + vta.comp.gemm.
+//Turns every vta.matmul.kernel into a local vta.ucode (one uop per column of C) + one flagless vta.comp.gemm.
 struct TransformLowerMatmulKernelPass : public TransformLowerMatmulKernelBase<TransformLowerMatmulKernelPass> {
     void runOnOperation() override;
 };
 
-
-//Splits every vta.matmul into 16x16 blocks: loads, reset, kernels, stores, with all flags.
+//Splits every vta.matmul into 16x16 blocks: loads, reset, one kernel, stores, with all flags.
 struct TransformLowerMatmulPass : public TransformLowerMatmulBase<TransformLowerMatmulPass> {
     void runOnOperation() override;
 };
+
+//Lowers every vta.fc: loads, bias or reset, one kernel, shift/clamp/ReLU, stores, with all flags.
+struct TransformLowerFcPass : public TransformLowerFcBase<TransformLowerFcPass> {
+    void runOnOperation() override;
+};
+
 
 //========================================================================================================================//
 //                                        //PASSES FUNCTIONALITY
@@ -548,7 +553,7 @@ void TransformCollectUcodePass::runOnOperation() {
 
 //===============================================================================//
 //LOWER MATMUL KERNEL
-//Each vta.matmul.kernel becomes a local vta.ucode [c row, a row, b tile] + a flagless comp.gemm over M rows,
+//Each vta.matmul.kernel becomes a local vta.ucode [c column start, a start, b tile] per column of C + one flagless GEMM,
 //followed by a copy of the ucode in effect before, so ops below keep it. Runs before collect-ucode.
 void TransformLowerMatmulKernelPass::runOnOperation() {
     ModuleOp module = getOperation();                                  // the whole file
@@ -576,8 +581,8 @@ void TransformLowerMatmulKernelPass::runOnOperation() {
                 continue;
             }
 
-            // A hand-written op with uop(i, j) but no ucode above it would now silently refer to a kernel's ucode.
-            if (!dyn_cast<vta::MatmulKernelOp>(op) && op->getAttr("UopBgn") && !currentUcode && kernelWithoutUcode) {
+            // A hand-written op with uop(i, j) but no ucode above it would now silently refer to the kernel's ucode.
+            if (!isa<vta::MatmulKernelOp>(op) && op->getAttr("UopBgn") && !currentUcode && kernelWithoutUcode) {
                 op->emitOpError("uses uop(...) but no vta.ucode comes before it");
                 signalPassFailure();
                 return;
@@ -586,53 +591,59 @@ void TransformLowerMatmulKernelPass::runOnOperation() {
             auto kernel = dyn_cast<vta::MatmulKernelOp>(op);
             if (!kernel) continue;                                     // everything else untouched
 
+            Location loc = kernel.getLoc();                            // where the kernel is in the source; given to every new op
             builder.setInsertionPoint(kernel);                         // new ops go where the kernel is, in order
 
-            // Local ucode with the kernel's one record [c row, a row, b tile].
-            OperationState ucodeState(kernel.getLoc(), vta::UcodeOp::getOperationName());
-            ucodeState.addAttribute("Records", builder.getArrayAttr({
-                builder.getArrayAttr({builder.getI64IntegerAttr(kernel.getCRow()),
-                                      builder.getI64IntegerAttr(kernel.getARow()),
-                                      builder.getI64IntegerAttr(kernel.getBTile())})}));
+            // 1. Number of 16-blocks in each direction (fit in SRAM and step limits checked by the verifier).
+            int64_t M = kernel.getM(), K = kernel.getKA(), N = kernel.getN();
+            int64_t Mb = (M + 15) / 16, Kb = (K + 15) / 16, Nb = (N + 15) / 16;
+            int64_t aSram = kernel.getASram(), bSram = kernel.getBSram(), cSram = kernel.getCSram();
+
+            // 2. Local ucode, one uop per column of C: [where column ni of C starts, A's first column, B tile (0, ni)].
+            llvm::SmallVector<Attribute> records;
+            for (int64_t ni = 0; ni < Nb; ni++)
+                records.push_back(builder.getArrayAttr({builder.getI64IntegerAttr(cSram + ni * Mb * 16),
+                                                        builder.getI64IntegerAttr(aSram),
+                                                        builder.getI64IntegerAttr(bSram + ni)}));
+            OperationState ucodeState(loc, vta::UcodeOp::getOperationName());
+            ucodeState.addAttribute("Records", builder.getArrayAttr(records));
             builder.create(ucodeState);
 
-            // GEMM over that record: M rounds, next INP and ACC row each round, same WGT tile. No flags.
-            OperationState gemmState(kernel.getLoc(), vta::CompGemmOp::getOperationName());
+            // 3. The whole multiplication in one GEMM. No flags.
+            //    outer: every row of A / C (columns of blocks are consecutive in SRAM, so M rows in a row)
+            //    inner: every shared block ki (A jumps a column of blocks, B jumps a block row, C stays)
+            //    uops:  every column of C (one uop each)
+            OperationState gemmState(loc, vta::CompGemmOp::getOperationName());
             gemmState.addAttribute("UopBgn",       builder.getIntegerAttr(i8,  0));
-            gemmState.addAttribute("UopEnd",       builder.getIntegerAttr(i8,  1));
-            gemmState.addAttribute("IterOut",      builder.getIntegerAttr(i16, kernel.getM()));
-            gemmState.addAttribute("IterIn",       builder.getIntegerAttr(i16, 1));
-            gemmState.addAttribute("DstFactorOut", builder.getIntegerAttr(i8,  1));      // next ACC row
-            gemmState.addAttribute("DstFactorIn",  builder.getIntegerAttr(i8,  0));
-            gemmState.addAttribute("SrcFactorOut", builder.getIntegerAttr(i8,  1));      // next INP row
-            gemmState.addAttribute("SrcFactorIn",  builder.getIntegerAttr(i8,  0));
-            gemmState.addAttribute("WgtFactorOut", builder.getIntegerAttr(i8,  0));      // same WGT tile
-            gemmState.addAttribute("WgtFactorIn",  builder.getIntegerAttr(i8,  0));
+            gemmState.addAttribute("UopEnd",       builder.getIntegerAttr(i8,  Nb));
+            gemmState.addAttribute("IterOut",      builder.getIntegerAttr(i16, M));
+            gemmState.addAttribute("IterIn",       builder.getIntegerAttr(i16, Kb));
+            gemmState.addAttribute("DstFactorOut", builder.getIntegerAttr(i8,  1));        // next row of C
+            gemmState.addAttribute("DstFactorIn",  builder.getIntegerAttr(i8,  0));        // same rows for every ki
+            gemmState.addAttribute("SrcFactorOut", builder.getIntegerAttr(i8,  1));        // next row of A
+            gemmState.addAttribute("SrcFactorIn",  builder.getIntegerAttr(i8,  Mb * 16));  // next column of A blocks
+            gemmState.addAttribute("WgtFactorOut", builder.getIntegerAttr(i8,  0));        // same tile for every row
+            gemmState.addAttribute("WgtFactorIn",  builder.getIntegerAttr(i8,  Nb));       // next block row of B
             builder.create(gemmState);
 
             // Put back the ucode that was in effect, so ops below still refer to it.
             if (currentUcode) {
-                OperationState copyState(kernel.getLoc(), vta::UcodeOp::getOperationName());
+                OperationState copyState(loc, vta::UcodeOp::getOperationName());
                 copyState.addAttribute("Records", currentUcode.getRecordsAttr());
                 builder.create(copyState);
             } else {
                 kernelWithoutUcode = true;
             }
 
-            kernel.erase();                                            // replaced: ucode + gemm (+ copy)
+            kernel.erase();                                            // replaced by ucode + gemm (+ copy)
         }
     }
 }
 
-
-
-
-
-
 //===============================================================================//
 //LOWER MATMUL
-//Each vta.matmul becomes loads + reset + one kernel per block product + stores, all flags included,
-//followed by a copy of the ucode in effect before, so ops below keep it. Runs before lower-matmul-kernel.
+//Each vta.matmul becomes loads + reset + one vta.matmul.kernel + stores, all flags inside,
+//followed by a copy of the ucode in effect before, so ops below keep it. Sync between matmuls is manual.
 void TransformLowerMatmulPass::runOnOperation() {
     ModuleOp module = getOperation();                                  // the whole file
 
@@ -661,7 +672,7 @@ void TransformLowerMatmulPass::runOnOperation() {
                 continue;
             }
 
-            // A hand-written op with uop(i, j) but no ucode above it would now silently refer to the matmul's reset ucode.
+            // A hand-written op with uop(i, j) but no ucode above it would now silently refer to the matmul's ucode.
             if (!isa<vta::MatmulOp>(op) && op->getAttr("UopBgn") && !currentUcode && matmulWithoutUcode) {
                 op->emitOpError("uses uop(...) but no vta.ucode comes before it");
                 signalPassFailure();
@@ -671,20 +682,20 @@ void TransformLowerMatmulPass::runOnOperation() {
             auto matmul = dyn_cast<vta::MatmulOp>(op);
             if (!matmul) continue;                                     // everything else untouched
 
-            Location loc = matmul.getLoc();
+            Location loc = matmul.getLoc();                            // where the matmul is in the source; given to every new op
             builder.setInsertionPoint(matmul);                         // new ops go where the matmul is, in order
 
-            // 1. Number of 16-blocks in each direction (fit in SRAM already checked by the verifier).
+            // 1. Number of 16-blocks in each direction (fit in SRAM and step limits checked by the verifier).
             int64_t M = matmul.getM(), K = matmul.getKA(), N = matmul.getN();
             int64_t Mb = (M + 15) / 16, Kb = (K + 15) / 16, Nb = (N + 15) / 16;
             int64_t aDram = matmul.getADram(), bDram = matmul.getBDram(), cDram = matmul.getCDram();
 
-            // 3. SRAM address of each block.
+            // 2. SRAM address of each block.
             auto inpRow  = [&](int64_t mi, int64_t ki) { return (ki * Mb + mi) * 16; };   // A: columns first, 16 rows per block
             auto wgtTile = [&](int64_t ki, int64_t ni) { return ki * Nb + ni; };          // B: rows first, 1 tile per block
             auto accRow  = [&](int64_t mi, int64_t ni) { return (ni * Mb + mi) * 16; };   // C: columns first, 16 rows per block
 
-            // 4. Loads: one per column of A, one for all of B. The last one tells compute the data is ready.
+            // 3. Loads: one per column of A, one for all of B. The last one tells compute the data is ready.
             auto loadMov = [&](vta::BufId to, int64_t sram, int64_t dram, int64_t y, int64_t xSize, int64_t xStride) {
                 OperationState st(loc, vta::LoadMovOp::getOperationName());
                 st.addAttribute("to",       builder.getIntegerAttr(i32, static_cast<int64_t>(to)));
@@ -700,7 +711,7 @@ void TransformLowerMatmulPass::runOnOperation() {
             Operation *wgtLoad = loadMov(vta::BufId::wgt, 0, bDram, 1, Kb * Nb, Kb * Nb);
             wgtLoad->setAttr("push_comp", flag);
 
-            // 5. Zero all of C, after the loads. Own local ucode: one uop on acc row 0, stepped by the loop.
+            // 4. Reset's own local ucode: one uop on acc row 0, stepped by the loop.
             OperationState ucodeState(loc, vta::UcodeOp::getOperationName());
             ucodeState.addAttribute("Records", builder.getArrayAttr({
                 builder.getArrayAttr({builder.getI64IntegerAttr(0),
@@ -708,35 +719,29 @@ void TransformLowerMatmulPass::runOnOperation() {
                                       builder.getI64IntegerAttr(0)})}));
             builder.create(ucodeState);
 
+            // 5. Zero all of C, after the loads: uop 0 (acc row 0), stepped over every ACC row C uses.
             OperationState rstState(loc, vta::CompRstOp::getOperationName());
             rstState.addAttribute("UopBgn",       builder.getIntegerAttr(i8,  0));
             rstState.addAttribute("UopEnd",       builder.getIntegerAttr(i8,  1));
-            rstState.addAttribute("IterOut",      builder.getIntegerAttr(i16, Nb * Mb * 16));   // every ACC row C uses
+            rstState.addAttribute("IterOut",      builder.getIntegerAttr(i16, Nb * Mb * 16));
             rstState.addAttribute("IterIn",       builder.getIntegerAttr(i16, 1));
             rstState.addAttribute("DstFactorOut", builder.getIntegerAttr(i8,  1));              // next ACC row
             rstState.addAttribute("DstFactorIn",  builder.getIntegerAttr(i8,  0));
             rstState.addAttribute("pop_load",     flag);
             builder.create(rstState);
 
-            // 6. One kernel per block product. All ki of one C block add into the same ACC rows.
-            for (int64_t mi = 0; mi < Mb; mi++) {
-                int64_t rows = (mi == Mb - 1) ? M - mi * 16 : 16;     // last block row may be short
-                for (int64_t ni = 0; ni < Nb; ni++) {
-                    for (int64_t ki = 0; ki < Kb; ki++) {
-                        OperationState kState(loc, vta::MatmulKernelOp::getOperationName());
-                        kState.addAttribute("ARow",  builder.getIntegerAttr(i16, inpRow(mi, ki)));
-                        kState.addAttribute("M",     builder.getIntegerAttr(i8,  rows));
-                        kState.addAttribute("KA",    builder.getIntegerAttr(i8,  16));       // K padded to 16 in DRAM
-                        kState.addAttribute("BTile", builder.getIntegerAttr(i16, wgtTile(ki, ni)));
-                        kState.addAttribute("KB",    builder.getIntegerAttr(i8,  16));
-                        kState.addAttribute("N",     builder.getIntegerAttr(i8,  16));       // N padded to 16 in DRAM
-                        kState.addAttribute("CRow",  builder.getIntegerAttr(i16, accRow(mi, ni)));
-                        builder.create(kState);
-                    }
-                }
-            }
+            // 6. The whole multiplication: one kernel on the SRAM layout above (lowered by lower-matmul-kernel).
+            OperationState kState(loc, vta::MatmulKernelOp::getOperationName());
+            kState.addAttribute("ASram", builder.getIntegerAttr(i16, inpRow(0, 0)));
+            kState.addAttribute("M",     builder.getIntegerAttr(i16, M));
+            kState.addAttribute("KA",    builder.getIntegerAttr(i16, K));
+            kState.addAttribute("BSram", builder.getIntegerAttr(i16, wgtTile(0, 0)));
+            kState.addAttribute("KB",    builder.getIntegerAttr(i16, K));
+            kState.addAttribute("N",     builder.getIntegerAttr(i16, N));
+            kState.addAttribute("CSram", builder.getIntegerAttr(i16, accRow(0, 0)));
+            builder.create(kState);
 
-            // Kernels carry no flags: tell the store core C is ready.
+            // Kernel carries no flags: tell the store core C is ready.
             OperationState nopStore(loc, vta::CompNopOp::getOperationName());
             nopStore.addAttribute("push_store", flag);
             builder.create(nopStore);
@@ -754,7 +759,7 @@ void TransformLowerMatmulPass::runOnOperation() {
                 builder.create(st);
             }
 
-            // 8. Wait for the stores before anything after the matmul runs.
+            // 8. Wait for the stores before anything after the matmul runs on the compute core.
             OperationState nopWait(loc, vta::CompNopOp::getOperationName());
             nopWait.addAttribute("pop_store", flag);
             builder.create(nopWait);
@@ -773,15 +778,179 @@ void TransformLowerMatmulPass::runOnOperation() {
     }
 }
 
+//===============================================================================//
+//LOWER FC
+//Each vta.fc becomes loads + (bias loads or reset) + one vta.matmul.kernel + shift/clamp/ReLU + stores, all flags inside,
+//followed by a copy of the ucode in effect before, so ops below keep it. Same SRAM layout as vta.matmul. Runs before lower-matmul-kernel.
+void TransformLowerFcPass::runOnOperation() {
+    ModuleOp module = getOperation();                                  // the whole file
 
+    llvm::SmallVector<vta::FuncOp> funcs;
+    module.walk([&](vta::FuncOp f) { funcs.push_back(f); });          // collect every vta.func in the file
 
+    for (vta::FuncOp func : funcs) {                                   // handle each function on its own
+        Block &body = func.getBody().front();                          // the ops inside this function
+        OpBuilder builder(func.getContext());                          // tool for creating new ops
+        auto i8  = builder.getIntegerType(8);
+        auto i16 = builder.getIntegerType(16);
+        auto i32 = builder.getIntegerType(32);
+        auto flag = builder.getUnitAttr();                             // value for a set flag
 
+        vta::UcodeOp currentUcode;                                     // nearest ucode above; empty = none seen yet
+        bool fcWithoutUcode = false;                                   // an fc was lowered while no ucode was in effect
 
+        llvm::SmallVector<Operation *> ops;
+        for (Operation &op : body) ops.push_back(&op);                 // copy the list of ops first, because fcs get replaced while walking
 
+        for (Operation *op : ops) {                                    // walk the ops top to bottom
 
+            // Ucode: it is the one in effect for the ops below.
+            if (auto ucode = dyn_cast<vta::UcodeOp>(op)) {
+                currentUcode = ucode;
+                continue;
+            }
 
+            // An op with uop(i, j) but no ucode above it would now silently refer to the fc's ucode.
+            if (!isa<vta::FcOp>(op) && op->getAttr("UopBgn") && !currentUcode && fcWithoutUcode) {
+                op->emitOpError("uses uop(...) but no vta.ucode comes before it");
+                signalPassFailure();
+                return;
+            }
 
+            auto fc = dyn_cast<vta::FcOp>(op);
+            if (!fc) continue;                                         // everything else untouched
 
+            Location loc = fc.getLoc();                                // where the fc is in the source; given to every new op
+            builder.setInsertionPoint(fc);                             // new ops go where the fc is, in order
+
+            // 1. Number of 16-blocks in each direction (fit in SRAM and step limits checked by the verifier).
+            int64_t M = fc.getM(), K = fc.getKX(), N = fc.getN();
+            int64_t Mb = (M + 15) / 16, Kb = (K + 15) / 16, Nb = (N + 15) / 16;
+            int64_t xDram = fc.getXDram(), wDram = fc.getWDram(), oDram = fc.getODram();
+            int64_t accRows = Nb * Mb * 16;                            // every ACC row out uses (incl. padding rows)
+
+            // 2. SRAM address of each block (same layout as vta.matmul).
+            auto inpRow  = [&](int64_t mi, int64_t ki) { return (ki * Mb + mi) * 16; };   // x: columns first, 16 rows per block
+            auto accRow  = [&](int64_t mi, int64_t ni) { return (ni * Mb + mi) * 16; };   // out: columns first, 16 rows per block
+
+            // 3. Loads: one per column of x, one for all of W. The last one tells compute the data is ready.
+            auto loadMov = [&](vta::BufId to, int64_t sram, int64_t dram, int64_t y, int64_t xSize, int64_t xStride) {
+                OperationState st(loc, vta::LoadMovOp::getOperationName());
+                st.addAttribute("to",       builder.getIntegerAttr(i32, static_cast<int64_t>(to)));
+                st.addAttribute("SramBase", builder.getIntegerAttr(i16, sram));
+                st.addAttribute("DramBase", builder.getIntegerAttr(i32, dram));
+                st.addAttribute("YSize",    builder.getIntegerAttr(i16, y));
+                st.addAttribute("XSize",    builder.getIntegerAttr(i16, xSize));
+                st.addAttribute("XStride",  builder.getIntegerAttr(i16, xStride));
+                return builder.create(st);
+            };
+            for (int64_t ki = 0; ki < Kb; ki++)
+                loadMov(vta::BufId::inp, inpRow(0, ki), xDram + ki, M, 1, Kb);
+            Operation *wgtLoad = loadMov(vta::BufId::wgt, 0, wDram, 1, Kb * Nb, Kb * Nb);
+            wgtLoad->setAttr("push_comp", flag);
+
+            // Local ucode with one uop on acc row 0, for the reset and the ALU steps.
+            auto rowUcode = [&]() {
+                OperationState st(loc, vta::UcodeOp::getOperationName());
+                st.addAttribute("Records", builder.getArrayAttr({
+                    builder.getArrayAttr({builder.getI64IntegerAttr(0),
+                                          builder.getI64IntegerAttr(0),
+                                          builder.getI64IntegerAttr(0)})}));
+                builder.create(st);
+            };
+
+            // 4. Starting value of out in ACC.
+            if (auto bDram = fc.getBDram()) {
+                // Bias: block ni of b copied into all M rows of column ni (stride 0 = same DRAM element every row).
+                // Runs on compute while the load core still loads x and W; ACC loads cannot wait for the load core.
+                for (int64_t ni = 0; ni < Nb; ni++)
+                    loadMov(vta::BufId::acc32, accRow(0, ni), *bDram + ni, M, 1, 0);
+
+                // Wait for x and W.
+                OperationState nopLoad(loc, vta::CompNopOp::getOperationName());
+                nopLoad.addAttribute("pop_load", flag);
+                builder.create(nopLoad);
+            } else {
+                // No bias: zero all of out, after the loads: uop 0 (acc row 0), stepped over every ACC row out uses.
+                rowUcode();
+                OperationState rstState(loc, vta::CompRstOp::getOperationName());
+                rstState.addAttribute("UopBgn",       builder.getIntegerAttr(i8,  0));
+                rstState.addAttribute("UopEnd",       builder.getIntegerAttr(i8,  1));
+                rstState.addAttribute("IterOut",      builder.getIntegerAttr(i16, accRows));
+                rstState.addAttribute("IterIn",       builder.getIntegerAttr(i16, 1));
+                rstState.addAttribute("DstFactorOut", builder.getIntegerAttr(i8,  1));          // next ACC row
+                rstState.addAttribute("DstFactorIn",  builder.getIntegerAttr(i8,  0));
+                rstState.addAttribute("pop_load",     flag);
+                builder.create(rstState);
+            }
+
+            // 5. out += x . W^T: one kernel on the SRAM layout above (lowered by lower-matmul-kernel).
+            OperationState kState(loc, vta::MatmulKernelOp::getOperationName());
+            kState.addAttribute("ASram", builder.getIntegerAttr(i16, 0));
+            kState.addAttribute("M",     builder.getIntegerAttr(i16, M));
+            kState.addAttribute("KA",    builder.getIntegerAttr(i16, K));
+            kState.addAttribute("BSram", builder.getIntegerAttr(i16, 0));
+            kState.addAttribute("KB",    builder.getIntegerAttr(i16, K));
+            kState.addAttribute("N",     builder.getIntegerAttr(i16, N));
+            kState.addAttribute("CSram", builder.getIntegerAttr(i16, 0));
+            builder.create(kState);
+
+            // 6. Requantize + activation on every ACC row: shift, clamp top at 127, clamp bottom at 0 (relu) or -128.
+            auto aluImm = [&](StringRef opName, int64_t imm) {
+                OperationState st(loc, opName);
+                st.addAttribute("UopBgn",       builder.getIntegerAttr(i8,  0));
+                st.addAttribute("UopEnd",       builder.getIntegerAttr(i8,  1));
+                st.addAttribute("IterOut",      builder.getIntegerAttr(i16, accRows));
+                st.addAttribute("IterIn",       builder.getIntegerAttr(i16, 1));
+                st.addAttribute("DstFactorOut", builder.getIntegerAttr(i8,  1));                // next ACC row
+                st.addAttribute("DstFactorIn",  builder.getIntegerAttr(i8,  0));
+                st.addAttribute("SrcFactorOut", builder.getIntegerAttr(i8,  0));                // unused with imm
+                st.addAttribute("SrcFactorIn",  builder.getIntegerAttr(i8,  0));
+                st.addAttribute("Imm",          builder.getIntegerAttr(i16, imm));
+                builder.create(st);
+            };
+            rowUcode();                                                // own ucode: correct with or without bias
+            if (auto shift = fc.getShift())
+                aluImm(vta::CompShfOp::getOperationName(), *shift);    // value >> s
+            aluImm(vta::CompMinOp::getOperationName(), 127);           // top of int8
+            aluImm(vta::CompMaxOp::getOperationName(), fc.getRelu() ? 0 : -128);   // ReLU or bottom of int8
+
+            // ALU steps carry no flags: tell the store core out is ready.
+            OperationState nopStore(loc, vta::CompNopOp::getOperationName());
+            nopStore.addAttribute("push_store", flag);
+            builder.create(nopStore);
+
+            // 7. Stores: one per column of out. First waits for compute, last tells compute it is done.
+            for (int64_t ni = 0; ni < Nb; ni++) {
+                OperationState st(loc, vta::StoreMovOp::getOperationName());
+                st.addAttribute("SramBase",     builder.getIntegerAttr(i16, accRow(0, ni)));
+                st.addAttribute("DramBase",     builder.getIntegerAttr(i32, oDram + ni));
+                st.addAttribute("StoreYSize",   builder.getIntegerAttr(i16, M));
+                st.addAttribute("XSize",        builder.getIntegerAttr(i16, 1));
+                st.addAttribute("StoreXStride", builder.getIntegerAttr(i16, Nb));
+                if (ni == 0)      st.addAttribute("pop_comp",  flag);
+                if (ni == Nb - 1) st.addAttribute("push_comp", flag);
+                builder.create(st);
+            }
+
+            // 8. Wait for the stores before anything after the fc runs on the compute core.
+            OperationState nopWait(loc, vta::CompNopOp::getOperationName());
+            nopWait.addAttribute("pop_store", flag);
+            builder.create(nopWait);
+
+            // Put back the ucode that was in effect, so ops below still refer to it.
+            if (currentUcode) {
+                OperationState copyState(loc, vta::UcodeOp::getOperationName());
+                copyState.addAttribute("Records", currentUcode.getRecordsAttr());
+                builder.create(copyState);
+            } else {
+                fcWithoutUcode = true;
+            }
+
+            fc.erase();                                                // replaced by everything above
+        }
+    }
+}
 
 
 } // close anonymous namespace
@@ -819,7 +988,6 @@ std::unique_ptr<::mlir::Pass> createTransformCollectUcodePass() {
     return std::unique_ptr<Pass>(pass);
 }
 
-
 //===============================================================================//
 std::unique_ptr<::mlir::Pass> createTransformLowerMatmulKernelPass() {
     TransformLowerMatmulKernelPass *pass = new TransformLowerMatmulKernelPass();
@@ -829,6 +997,12 @@ std::unique_ptr<::mlir::Pass> createTransformLowerMatmulKernelPass() {
 //===============================================================================//
 std::unique_ptr<::mlir::Pass> createTransformLowerMatmulPass() {
     TransformLowerMatmulPass *pass = new TransformLowerMatmulPass();
+    return std::unique_ptr<Pass>(pass);
+}
+
+//===============================================================================//
+std::unique_ptr<::mlir::Pass> createTransformLowerFcPass() {
+    TransformLowerFcPass *pass = new TransformLowerFcPass();
     return std::unique_ptr<Pass>(pass);
 }
 //========================================================================================================//

@@ -73,8 +73,8 @@ static LogicalResult translateVTAtoBit(Operation *op, llvm::raw_ostream &output)
     pm.addPass(mlir::createCanonicalizerPass());
 
     pm.addPass(vta::createTransformLowerMatmulPass());
-    pm.addPass(vta::createTransformLowerMatmulKernelPass())
-    ;
+    pm.addPass(vta::createTransformLowerFcPass());
+    pm.addPass(vta::createTransformLowerMatmulKernelPass());
     pm.addPass(vta::createTransformCollectUcodePass());
 
     pm.addPass(vta::createCheckStructurePass());

@@ -528,6 +528,8 @@ def TransformLowerMatmulKernel : Pass<"vta-transform-lower-matmul-kernel", "Modu
 
 def TransformLowerMatmul : Pass<"vta-transform-lower-matmul", "ModuleOp"> {}
 
+def TransformLowerFc : Pass<"vta-transform-lower-fc", "ModuleOp"> {}
+
 
 
 
@@ -538,30 +540,22 @@ def TransformLowerMatmul : Pass<"vta-transform-lower-matmul", "ModuleOp"> {}
 //                                HIGH LEVEL CUSTOM OPS
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+
+
+
+
+// Whole C = A . B on data already in SRAM (same layout as vta.matmul). GEMM only: no loads, no reset, no stores, no flags.
 def MatmulKernelOp : VTA_Op<"matmul.kernel"> {
-    let arguments = (ins
-        I16Attr:$ARow,
-        I8Attr:$M,
-        I8Attr:$KA,
-        I16Attr:$BTile,
-        I8Attr:$KB,
-        I8Attr:$N,
-        I16Attr:$CRow
-    );
-
+    let arguments = (ins I16Attr:$ASram, I16Attr:$M, I16Attr:$KA, I16Attr:$BSram, I16Attr:$KB, I16Attr:$N, I16Attr:$CSram);
     let results = (outs);
-
     let assemblyFormat = [{
-        `a` `(` `sram` $ARow `,` $M `x` $KA `)`
-        `b` `(` `sram` $BTile `,` $KB `x` $N `)`
-        `c` `(` `sram` $CRow `)`
+        `a` `(` `sram` $ASram `,` $M `x` $KA `)`
+        `b` `(` `sram` $BSram `,` $KB `x` $N `)`
+        `out` `(` `sram` $CSram `)`
         attr-dict
     }];
-
     let hasVerifier = 1;
 }
-
-
 
 def MatmulOp : VTA_Op<"matmul"> {
     let arguments = (ins I32Attr:$ADram, I16Attr:$M, I16Attr:$KA, I32Attr:$BDram, I16Attr:$KB, I16Attr:$N, I32Attr:$CDram);
@@ -570,6 +564,30 @@ def MatmulOp : VTA_Op<"matmul"> {
         `a` `(` `dram` $ADram `,` $M `x` $KA `)`
         `b` `(` `dram` $BDram `,` $KB `x` $N `)`
         `out` `(` `dram` $CDram `)`
+        attr-dict
+    }];
+    let hasVerifier = 1;
+}
+
+// FC layer: out = ReLU(clamp((x . W^T + b) >> shift)). W is written as stored: N x K (one row per output neuron).
+// b absent = zero bias (ACC reset), shift absent = no shift, relu absent = bottom clamp at -128 instead of 0.
+def FcOp : VTA_Op<"fc"> {
+    let arguments = (ins
+        I32Attr:$XDram, I16Attr:$M, I16Attr:$KX,
+        I32Attr:$WDram, I16Attr:$N, I16Attr:$KW,
+        OptionalAttr<I32Attr>:$BDram,
+        I32Attr:$ODram,
+        OptionalAttr<I8Attr>:$Shift,
+        UnitAttr:$relu
+    );
+    let results = (outs);
+    let assemblyFormat = [{
+        `x` `(` `dram` $XDram `,` $M `x` $KX `)`
+        `w` `(` `dram` $WDram `,` $N `x` $KW `)`
+        (`b` `(` `dram` $BDram^ `)`)?
+        `out` `(` `dram` $ODram `)`
+        (`shift` `(` $Shift^ `)`)?
+        (`relu` $relu^)?
         attr-dict
     }];
     let hasVerifier = 1;
